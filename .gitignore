@@ -1,0 +1,11 @@
+/target
+node_modules/
+/dist
+.DS_Store
+*.log
+/openmind-recording
+src-tauri/gen/schemas
+src-tauri/native/
+src-tauri/tauri.native.conf.json
+.ci-data/
+__pycache__/

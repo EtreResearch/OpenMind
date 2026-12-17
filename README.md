@@ -41,13 +41,16 @@ transcripts and summaries are stored locally. Nothing is uploaded.
 
 ## Download
 
-Get the latest installer from the [Releases](https://github.com/etreresearch/openmind/releases) page:
+**Version 0.1.0**
 
-| Platform | File |
+| Platform | Download |
 | --- | --- |
-| macOS, Apple Silicon (M1–M4) | `OpenMind_…_macOS_AppleSilicon.dmg` |
-| macOS, Intel | `OpenMind_…_macOS_Intel.dmg` |
-| Windows 10/11, x64 | `OpenMind_…_x64-setup.exe` (or `.msi`) |
+| macOS, Apple Silicon (M1 and later) | [OpenMind_v0.1.0_macOS_AppleSilicon.dmg](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_v0.1.0_macOS_AppleSilicon.dmg) |
+| macOS, Intel | [OpenMind_v0.1.0_macOS_Intel.dmg](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_v0.1.0_macOS_Intel.dmg) |
+| Windows 10/11, x64 (installer) | [OpenMind_0.1.0_x64-setup.exe](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_0.1.0_x64-setup.exe) |
+| Windows 10/11, x64 (MSI, for managed installs) | [OpenMind_0.1.0_x64_en-US.msi](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_0.1.0_x64_en-US.msi) |
+
+Other versions are on the [Releases](https://github.com/EtreResearch/OpenMind/releases) page.
 
 On first launch OpenMind downloads the speech models you pick (the recommended English set is
 about 520 MB). Every model file is verified against a pinned SHA-256.

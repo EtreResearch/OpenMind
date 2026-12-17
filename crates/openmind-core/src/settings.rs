@@ -1,0 +1,163 @@
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// User settings, persisted as JSON. Every field has a default so old settings files keep loading.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Model used for the live transcript while recording.
+    pub live_model: String,
+    /// Model used for the high-accuracy pass after the meeting ends.
+    pub final_model: String,
+    /// Language hint for multilingual engines (Whisper). `"auto"` lets the engine detect it.
+    pub language: String,
+    /// Run speaker diarization in the final pass.
+    pub diarization: bool,
+    /// Expected number of speakers; `0` = detect automatically.
+    pub num_speakers: u32,
+    /// Clustering threshold for automatic speaker count (lower = more speakers).
+    pub diarization_threshold: f32,
+    /// Microphone device name; `None` = system default.
+    pub mic_device: Option<String>,
+    /// Capture system audio (other meeting participants).
+    pub capture_system_audio: bool,
+    /// Keep separate mic/system WAV tracks in addition to the mix.
+    pub keep_source_tracks: bool,
+    /// Label speech that is clearly from the microphone as "You".
+    pub label_mic_as_you: bool,
+    /// Inference threads (0 = auto).
+    pub num_threads: u32,
+    /// Custom vocabulary (names, jargon). Used as a Whisper prompt.
+    pub vocabulary: Vec<String>,
+
+    pub llm: LlmSettings,
+    pub detection: DetectionSettings,
+    /// Set once the onboarding wizard finished.
+    pub onboarded: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            live_model: "parakeet-tdt-0.6b-v2".into(),
+            final_model: "parakeet-tdt-0.6b-v2".into(),
+            language: "auto".into(),
+            diarization: true,
+            num_speakers: 0,
+            diarization_threshold: 0.7,
+            mic_device: None,
+            capture_system_audio: true,
+            keep_source_tracks: false,
+            label_mic_as_you: true,
+            num_threads: 0,
+            vocabulary: vec![],
+            llm: LlmSettings::default(),
+            detection: DetectionSettings::default(),
+            onboarded: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmSettings {
+    pub enabled: bool,
+    /// Any OpenAI-compatible `/v1` endpoint. Ollama: `http://localhost:11434/v1`,
+    /// LM Studio: `http://localhost:1234/v1`, llama.cpp server: `http://localhost:8080/v1`.
+    pub base_url: String,
+    pub model: String,
+    /// Only needed for hosted providers. Stored locally in settings.json.
+    pub api_key: Option<String>,
+    /// Characters of transcript sent per request; longer meetings are summarised in chunks.
+    pub context_chars: usize,
+    /// Summarise automatically when the final pass completes.
+    pub auto_summarize: bool,
+}
+
+impl Default for LlmSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            base_url: "http://localhost:11434/v1".into(),
+            model: "llama3.2:3b".into(),
+            api_key: None,
+            context_chars: 24_000,
+            auto_summarize: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DetectionSettings {
+    /// Notify when a meeting app (Zoom, Teams, Webex…) starts a call.
+    pub watch_apps: bool,
+    /// iCalendar feed URLs (e.g. Google Calendar "secret address in iCal format").
+    pub calendar_urls: Vec<String>,
+    /// Remind this many minutes before a calendar event starts.
+    pub remind_minutes_before: i64,
+    /// Start recording without asking when a calendar event begins.
+    pub auto_start_calendar: bool,
+}
+
+impl Default for DetectionSettings {
+    fn default() -> Self {
+        Self {
+            watch_apps: true,
+            calendar_urls: vec![],
+            remind_minutes_before: 1,
+            auto_start_calendar: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+                log::warn!("settings file is invalid ({e}); using defaults");
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    pub fn threads(&self) -> i32 {
+        if self.num_threads > 0 {
+            return self.num_threads as i32;
+        }
+        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        // Leave headroom for audio capture and the UI.
+        (n.saturating_sub(1)).clamp(1, 8) as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let mut s = Settings::default();
+        s.num_speakers = 3;
+        s.save(&p).unwrap();
+        assert_eq!(Settings::load(&p).num_speakers, 3);
+
+        // Unknown/missing fields fall back to defaults.
+        std::fs::write(&p, r#"{"language":"de","llm":{"model":"qwen3"}}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.language, "de");
+        assert_eq!(s.llm.model, "qwen3");
+        assert_eq!(s.llm.base_url, LlmSettings::default().base_url);
+        assert!(s.diarization);
+    }
+}

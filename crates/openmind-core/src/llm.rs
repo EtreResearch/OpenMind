@@ -98,13 +98,11 @@ impl LlmClient {
         }
 
         let mut full = String::new();
-        let mut buf = String::new();
+        let mut lines = SseLines::default();
         let mut stream = resp.bytes_stream();
         let mut filter = ThinkFilter::default();
         'outer: while let Some(chunk) = stream.next().await {
-            buf.push_str(&String::from_utf8_lossy(&chunk?));
-            while let Some(nl) = buf.find('\n') {
-                let line: String = buf.drain(..=nl).collect();
+            for line in lines.push(&chunk?) {
                 let line = line.trim();
                 let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
                 if data == "[DONE]" {
@@ -327,9 +325,37 @@ pub async fn answer(
     client.chat(&msgs, on_token).await
 }
 
+/// Splits a byte stream into lines. HTTP chunks can end in the middle of a multi-byte UTF-8
+/// character, so bytes are buffered and only complete lines are decoded.
+#[derive(Default)]
+struct SseLines {
+    buf: Vec<u8>,
+}
+
+impl SseLines {
+    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        self.buf.extend_from_slice(chunk);
+        let mut out = vec![];
+        while let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
+            let raw: Vec<u8> = self.buf.drain(..=nl).collect();
+            out.push(String::from_utf8_lossy(&raw).into_owned());
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sse_lines_keep_utf8_split_across_chunks() {
+        let data = "data: {\"t\":\"café ünïcödé\"}\n".as_bytes();
+        let split = data.iter().position(|&b| b == 0xc3).unwrap() + 1; // inside "é"
+        let mut lines = SseLines::default();
+        assert!(lines.push(&data[..split]).is_empty());
+        assert_eq!(lines.push(&data[split..]), ["data: {\"t\":\"café ünïcödé\"}\n"]);
+    }
 
     #[test]
     fn think_tags_are_hidden() {

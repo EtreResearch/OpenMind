@@ -75,6 +75,12 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
     setSummaryDraft((d) => (d ?? "") + t.token);
   });
   useEvent("summary-error", (e) => e.meeting_id === meetingId && setSummaryDraft(null));
+  useEvent("summary-done", (id) => {
+    if (id !== meetingId) return;
+    setSummaryDraft(null);
+    setSummaryStage(null);
+    load();
+  });
 
   // Coming from a search hit: show that paragraph, and cue the audio there once it is loaded.
   useEffect(() => {

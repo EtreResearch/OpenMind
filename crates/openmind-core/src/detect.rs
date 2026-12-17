@@ -222,6 +222,12 @@ pub fn events_between(ics: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Resu
             DatePerhapsTime::Date(_) => None, // all-day: not a meeting to record
         }
     };
+    // Occurrences of a recurring event that a RECURRENCE-ID copy moves or cancels: the copy
+    // replaces the occurrence at its original time (uid + original start).
+    let overridden: std::collections::HashSet<(String, DateTime<Utc>)> = cal
+        .calendar_events()
+        .filter_map(|ev| Some((ev.get_uid()?.to_string(), ev.get_recurrence_id().as_ref().and_then(to_utc)?)))
+        .collect();
     let mut out = vec![];
     for ev in cal.calendar_events() {
         if ev.property_value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED")) {
@@ -244,13 +250,15 @@ pub fn events_between(ics: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Resu
             let occ = set.after((from - len).with_timezone(&tz)).before(to.with_timezone(&tz)).all(100);
             for d in occ.dates {
                 let s = d.with_timezone(&Utc);
-                out.push(CalendarEvent { start: s, end: s + len, ..base.clone() });
+                if !overridden.contains(&(base.uid.clone(), s)) {
+                    out.push(CalendarEvent { start: s, end: s + len, ..base.clone() });
+                }
             }
         } else if start <= to && end >= from {
             out.push(base);
         }
     }
-    // Drop recurring instances overridden by a RECURRENCE-ID copy (same uid and start).
+    // Defensive: drop exact duplicates (same uid and start).
     out.sort_by(|a, b| a.start.cmp(&b.start).then(a.uid.cmp(&b.uid)));
     out.dedup_by(|a, b| a.uid == b.uid && a.start == b.start);
     Ok(out)
@@ -277,6 +285,27 @@ END:VCALENDAR\r\n";
         assert_eq!(titles, ["Standup", "Design review"]);
         assert_eq!(evs[0].start, Utc.with_ymd_and_hms(2026, 12, 17, 9, 0, 0).unwrap());
         assert_eq!(evs[0].end - evs[0].start, Duration::minutes(15));
+    }
+
+    #[test]
+    fn recurrence_overrides_move_and_cancel_occurrences() {
+        // Daily standup at 09:00; on the 17th it moves to 11:00, on the 18th it is cancelled.
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\n\
+BEGIN:VEVENT\r\nUID:standup\r\nSUMMARY:Standup\r\nDTSTART:20261201T090000Z\r\nDTEND:20261201T091500Z\r\nRRULE:FREQ=DAILY;COUNT=60\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:standup\r\nSUMMARY:Standup (moved)\r\nRECURRENCE-ID:20261217T090000Z\r\nDTSTART:20261217T110000Z\r\nDTEND:20261217T111500Z\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:standup\r\nSUMMARY:Standup\r\nSTATUS:CANCELLED\r\nRECURRENCE-ID:20261218T090000Z\r\nDTSTART:20261218T090000Z\r\nDTEND:20261218T091500Z\r\nEND:VEVENT\r\n\
+END:VCALENDAR\r\n";
+        let from = Utc.with_ymd_and_hms(2026, 12, 17, 0, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 12, 19, 23, 59, 0).unwrap();
+        let evs = events_between(ics, from, to).unwrap();
+        let got: Vec<_> = evs.iter().map(|e| (e.title.as_str(), e.start)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Standup (moved)", Utc.with_ymd_and_hms(2026, 12, 17, 11, 0, 0).unwrap()),
+                ("Standup", Utc.with_ymd_and_hms(2026, 12, 19, 9, 0, 0).unwrap()),
+            ]
+        );
     }
 
     #[test]

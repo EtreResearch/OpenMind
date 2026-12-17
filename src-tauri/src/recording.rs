@@ -65,6 +65,9 @@ fn default_title() -> String {
 /// Start recording. Blocking (loads the live model): call from a worker thread.
 pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
     let state = app.state::<AppState>();
+    let Some(_starting) = state.starting.try_lock() else {
+        bail!("a recording is already starting");
+    };
     if state.is_recording() {
         bail!("already recording");
     }
@@ -283,6 +286,8 @@ pub async fn summarize(app: &AppHandle, meeting_id: &str) -> Result<String> {
     )
     .await?;
     state.db.save_summary(meeting_id, &md, &s.llm.model)?;
+    // Ends the streaming draft in the UI for both manual and automatic summaries.
+    let _ = app.emit("summary-done", meeting_id);
     let _ = app.emit("meeting-updated", meeting_id.to_string());
     Ok(md)
 }

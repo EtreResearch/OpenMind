@@ -26,6 +26,9 @@ pub struct AppState {
     pub settings: RwLock<Settings>,
     engines: Mutex<HashMap<String, Arc<dyn SpeechEngine>>>,
     pub recording: Mutex<Option<ActiveRecording>>,
+    /// Held for the whole of `recording::start` (model load, device open), so two starts from the
+    /// UI, tray or calendar cannot both pass the "not recording" check and replace each other.
+    pub starting: Mutex<()>,
     /// Serialises final passes: they are CPU-heavy.
     pub processing: Mutex<()>,
     /// Meetings waiting for or running a final pass.
@@ -43,6 +46,7 @@ impl AppState {
             settings: RwLock::new(settings),
             engines: Mutex::new(HashMap::new()),
             recording: Mutex::new(None),
+            starting: Mutex::new(()),
             processing: Mutex::new(()),
             queued: Mutex::new(HashSet::new()),
             upcoming: RwLock::new(vec![]),

@@ -235,6 +235,7 @@ export interface Events {
   "summary-token": TokenEvent;
   "summary-stage": { meeting_id: string; part: number; parts: number };
   "summary-error": ErrorEvent;
+  "summary-done": string;
   "chat-token": TokenEvent;
   "model-progress": DownloadProgress;
   "model-error": ErrorEvent;

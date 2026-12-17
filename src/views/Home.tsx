@@ -21,7 +21,9 @@ export default function Home({ ctx }: { ctx: AppContext }) {
   const importFile = async () => {
     const path = await open({
       multiple: false,
-      filters: [{ name: "Audio or video", extensions: ["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mov", "mkv", "webm"] }],
+      // Only formats the decoder (Symphonia: WAV, MP3, AAC/M4A/MP4/MOV, FLAC, Ogg Vorbis) can read.
+      // Opus (and so most WebM/MKV) is not supported by it.
+      filters: [{ name: "Audio or video", extensions: ["wav", "mp3", "m4a", "aac", "flac", "ogg", "mp4", "mov"] }],
     });
     if (typeof path !== "string") return;
     setImporting(true);

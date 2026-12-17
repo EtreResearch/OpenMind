@@ -26,6 +26,12 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
   useEvent("chat-token", (t) => {
     if (t.meeting_id === meetingId) setPending((p) => (p ?? "") + t.token);
   });
+  // The answer may finish after this view was closed and reopened: reload from the database.
+  useEvent("chat-done", (d) => {
+    if (d.meeting_id !== meetingId) return;
+    setPending(null);
+    api.getChat(meetingId).then(setMessages).catch(() => {});
+  });
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
@@ -41,8 +47,8 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
     ]);
     setPending("");
     try {
-      const reply = await api.ask(meetingId, question);
-      setMessages((m) => [...m, reply]);
+      await api.ask(meetingId, question);
+      setMessages(await api.getChat(meetingId));
     } catch (e) {
       ctx.toast(errorText(e), "error");
     } finally {

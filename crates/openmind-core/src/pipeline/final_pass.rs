@@ -57,22 +57,28 @@ pub fn run(
     let regions = segment_recording(paths, &samples, 28.0)?;
     let total: usize = regions.iter().map(|(s, e)| e - s).sum::<usize>().max(1);
 
-    // 2. Transcribe every region.
+    // 2. Transcribe every region. Padded neighbours can overlap; each word is kept only by the
+    // window that owns its midpoint, so speech at a boundary is not transcribed twice.
+    let owned = owned_ranges(&regions);
     let mut words: Vec<Word> = vec![];
     let mut language = None;
     let mut done = 0usize;
-    for (s, e) in &regions {
+    for ((s, e), &(own_start, own_end)) in regions.iter().zip(&owned) {
         let chunk = &samples[*s..*e];
         let offset = *s as f32 / SR;
         let t = engine.transcribe(chunk, &cfg.opts)?;
         if language.is_none() {
             language = t.language.clone();
         }
-        if t.words.is_empty() && !t.text.is_empty() {
-            words.extend(spread_words(&t.text, offset, offset + chunk.len() as f32 / SR));
+        let chunk_words = if t.words.is_empty() && !t.text.is_empty() {
+            spread_words(&t.text, offset, offset + chunk.len() as f32 / SR)
         } else {
-            words.extend(t.offset(offset).words);
-        }
+            t.offset(offset).words
+        };
+        words.extend(chunk_words.into_iter().filter(|w| {
+            let mid = (w.start + w.end) / 2.0;
+            mid >= own_start && mid < own_end
+        }));
         done += e - s;
         progress(Stage::Transcribing, done as f32 / total as f32);
     }
@@ -100,6 +106,26 @@ pub fn run(
     progress(Stage::Finishing, 1.0);
 
     Ok(FinalResult { segments, language, duration_sec: duration, diarized: !turns.is_empty() })
+}
+
+/// Time range (seconds) each window is responsible for. Where two padded windows overlap, the
+/// boundary is the middle of the overlap.
+fn owned_ranges(windows: &[(usize, usize)]) -> Vec<(f32, f32)> {
+    let t = |x: usize| x as f32 / SR;
+    (0..windows.len())
+        .map(|i| {
+            let (s, e) = windows[i];
+            let start = match i.checked_sub(1).map(|j| windows[j]) {
+                Some((_, prev_end)) if prev_end > s => t(s + (prev_end - s) / 2),
+                _ => f32::NEG_INFINITY,
+            };
+            let end = match windows.get(i + 1) {
+                Some(&(next_start, _)) if next_start < e => t(next_start + (e - next_start) / 2),
+                _ => f32::INFINITY,
+            };
+            (start, end)
+        })
+        .collect()
 }
 
 /// Distribute a chunk's text evenly over its duration when the engine gave no word timings.
@@ -165,6 +191,23 @@ fn label_you(segments: &mut [Segment], env: &EnergyEnvelope, diarized: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_windows_split_ownership_at_the_middle() {
+        // Two contiguous 28 s regions padded by 0.2 s overlap between 27.8 s and 28.2 s.
+        let sr = SR as usize;
+        let windows = crate::vad::merge_regions(&[(0, 28 * sr), (28 * sr, 56 * sr)], 60 * sr, 28.0);
+        assert_eq!(windows.len(), 2);
+        assert!(windows[0].1 > windows[1].0, "windows overlap: {windows:?}");
+        let owned = owned_ranges(&windows);
+        assert_eq!(owned[0].1, owned[1].0);
+        assert!((owned[0].1 - 28.0).abs() < 1e-3);
+        assert_eq!(owned[0].0, f32::NEG_INFINITY);
+        assert_eq!(owned[1].1, f32::INFINITY);
+        // A word at 27.9–28.0 s (midpoint 27.95) belongs to the first window only.
+        let mid = 27.95;
+        assert!(mid < owned[0].1 && mid < owned[1].0);
+    }
 
     #[test]
     fn speakers_numbered_by_first_appearance() {

@@ -275,14 +275,21 @@ pub async fn ask(app: AppHandle, meeting_id: Option<String>, question: String) -
         .map(|m| Message { role: m.role, content: m.content })
         .collect();
     state.db.add_chat_message(meeting_id.as_deref(), "user", &question).map_err(err)?;
-    let client = LlmClient::new(state.settings().llm).map_err(err)?;
-    let (app_t, mid) = (app.clone(), meeting_id.clone());
-    let answer = llm::answer(&client, &state.db, meeting_id.as_deref(), &question, &history, move |t| {
-        let _ = app_t.emit("chat-token", TokenPayload { meeting_id: mid.clone(), token: t.to_string() });
-    })
+    let result = async {
+        let client = LlmClient::new(state.settings().llm)?;
+        let (app_t, mid) = (app.clone(), meeting_id.clone());
+        let answer = llm::answer(&client, &state.db, meeting_id.as_deref(), &question, &history, move |t| {
+            let _ = app_t.emit("chat-token", TokenPayload { meeting_id: mid.clone(), token: t.to_string() });
+        })
+        .await?;
+        state.db.add_chat_message(meeting_id.as_deref(), "assistant", &answer)
+    }
     .await
-    .map_err(err)?;
-    state.db.add_chat_message(meeting_id.as_deref(), "assistant", &answer).map_err(err)
+    .map_err(err);
+    // Always end the stream, so a chat view that was re-opened meanwhile stops waiting.
+    let _ =
+        app.emit("chat-done", ErrorPayload { meeting_id, message: result.as_ref().err().cloned().unwrap_or_default() });
+    result
 }
 
 // ---- detection ------------------------------------------------------------------------------

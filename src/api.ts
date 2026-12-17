@@ -237,6 +237,8 @@ export interface Events {
   "summary-error": ErrorEvent;
   "summary-done": string;
   "chat-token": TokenEvent;
+  /** End of a chat answer; `message` is the error text, empty on success. */
+  "chat-done": ErrorEvent;
   "model-progress": DownloadProgress;
   "model-error": ErrorEvent;
   "meeting-detected": { app: string; signal: string };

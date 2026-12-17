@@ -183,15 +183,24 @@ impl Recorder {
                 let _ = ready_tx.send(Err(anyhow!(warnings.join("; "))));
                 return;
             }
-            let _ = ready_tx.send(Ok((opened, warnings)));
+            // If start() already gave up waiting, nobody will stop us: close the devices now.
+            if ready_tx.send(Ok((opened, warnings))).is_err() {
+                return;
+            }
             while !stop_c.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(50));
             }
             drop(streams);
         })?;
 
-        let (opened, warnings) =
-            ready_rx.recv_timeout(Duration::from_secs(10)).map_err(|_| anyhow!("audio devices did not respond"))??;
+        let (opened, warnings) = match ready_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(result) => result?, // on Err the capture thread has already exited
+            Err(_) => {
+                // Devices are still opening: tell the capture thread to close them when they do.
+                stop.store(true, Ordering::SeqCst);
+                return Err(anyhow!("audio devices did not respond"));
+            }
+        };
 
         let started = Instant::now();
         let start_warnings = warnings.clone();

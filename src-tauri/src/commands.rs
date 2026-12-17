@@ -189,6 +189,41 @@ pub fn set_meeting_notes(state: State<AppState>, id: String, notes: String) -> C
     state.db.set_notes(&id, &notes).map_err(err)
 }
 
+#[derive(Serialize)]
+pub struct AudioUsage {
+    meetings: u32,
+    bytes: u64,
+}
+
+/// Audio kept for finished meetings, which "Delete saved audio" would free.
+#[tauri::command]
+pub fn saved_audio_usage(state: State<AppState>) -> CmdResult<AudioUsage> {
+    let list = state.db.ready_meetings_with_audio().map_err(err)?;
+    let list: Vec<_> = list.into_iter().filter(|m| !state.transcript_locked(&m.id)).collect();
+    let bytes = list.iter().map(|m| recording::dir_size(&state.paths.meeting_dir(&m.id))).sum();
+    Ok(AudioUsage { meetings: list.len() as u32, bytes })
+}
+
+/// Delete the audio of every finished meeting, keeping transcripts, notes and summaries.
+/// Meetings being recorded or processed, or whose transcription failed, keep theirs.
+#[tauri::command]
+pub async fn delete_saved_audio(app: AppHandle) -> CmdResult<AudioUsage> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let mut freed = AudioUsage { meetings: 0, bytes: 0 };
+        for m in state.db.ready_meetings_with_audio()? {
+            if state.transcript_locked(&m.id) {
+                continue;
+            }
+            freed.bytes += recording::delete_audio(&state, &m.id)?;
+            freed.meetings += 1;
+            let _ = app.emit("meeting-updated", m.id);
+        }
+        Ok(freed)
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn delete_meeting(state: State<AppState>, id: String) -> CmdResult<()> {
     if state.recording.lock().as_ref().is_some_and(|r| r.meeting_id == id) {

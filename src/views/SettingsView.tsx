@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
 import type { AppContext } from "../App";
-import { api, errorText, type AppInfo, type Settings } from "../api";
+import { api, errorText, type AppInfo, type AudioUsage, type Settings } from "../api";
 import ModelManager from "../components/ModelManager";
-import { cx } from "../util";
+import { bytes, cx } from "../util";
 
 const SECTIONS = [
   { id: "transcription", label: "Transcription" },
@@ -88,7 +89,7 @@ export default function SettingsView({ ctx, section }: { ctx: AppContext; sectio
               <ModelManager ctx={ctx} />
             </>
           )}
-          {active === "audio" && <Audio draft={draft} set={set} />}
+          {active === "audio" && <Audio ctx={ctx} draft={draft} set={set} />}
           {active === "ai" && <Ai ctx={ctx} draft={draft} set={set} />}
           {active === "detection" && <Detection ctx={ctx} draft={draft} set={set} />}
           {active === "about" && <About />}
@@ -219,7 +220,34 @@ function Transcription({ ctx, draft, set }: SectionProps & { ctx: AppContext }) 
   );
 }
 
-function Audio({ draft, set }: SectionProps) {
+function Audio({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
+  const [usage, setUsage] = useState<AudioUsage | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  useEffect(() => {
+    api.savedAudioUsage().then(setUsage).catch(() => {});
+  }, []);
+
+  const deleteSaved = async () => {
+    if (!usage || usage.meetings === 0) return;
+    const ok = await ask(
+      `Delete the audio of ${usage.meetings} finished meeting${usage.meetings === 1 ? "" : "s"} (${bytes(usage.bytes)})? ` +
+        "Transcripts, notes and summaries are kept, but you will no longer be able to play these meetings back or transcribe them again.",
+      { title: "Delete saved audio", kind: "warning" },
+    );
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      const freed = await api.deleteSavedAudio();
+      ctx.toast(`Deleted audio of ${freed.meetings} meeting${freed.meetings === 1 ? "" : "s"}, freeing ${bytes(freed.bytes)}.`, "success");
+      ctx.reloadMeetings();
+      setUsage(await api.savedAudioUsage());
+    } catch (e) {
+      ctx.toast(errorText(e), "error");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const [devices, setDevices] = useState<string[]>([]);
   const [info, setInfo] = useState<AppInfo | null>(null);
   useEffect(() => {
@@ -251,11 +279,37 @@ function Audio({ draft, set }: SectionProps) {
         onChange={(v) => set({ capture_system_audio: v })}
       />
       <Toggle
-        label="Keep separate microphone and system tracks"
-        hint="Stores mic.wav and system.wav next to the mixed recording."
-        checked={draft.keep_source_tracks}
-        onChange={(v) => set({ keep_source_tracks: v })}
+        label="Keep audio recordings"
+        hint={
+          draft.keep_audio
+            ? "Each meeting's audio is kept, so you can play it back and transcribe it again."
+            : "Audio is only kept until the high-accuracy transcript is ready, then deleted to save space. You won't be able to play meetings back or transcribe them again."
+        }
+        checked={draft.keep_audio}
+        onChange={(v) => set({ keep_audio: v })}
       />
+      {draft.keep_audio && (
+        <Toggle
+          label="Keep separate microphone and system tracks"
+          hint="Stores mic.wav and system.wav next to the mixed recording."
+          checked={draft.keep_source_tracks}
+          onChange={(v) => set({ keep_source_tracks: v })}
+        />
+      )}
+      <Field
+        label="Saved audio"
+        hint={
+          usage === null
+            ? "Checking…"
+            : usage.meetings === 0
+              ? "No finished meeting has audio saved."
+              : `${usage.meetings} finished meeting${usage.meetings === 1 ? "" : "s"} keep${usage.meetings === 1 ? "s" : ""} ${bytes(usage.bytes)} of audio. Deleting it keeps their transcripts, notes and summaries.`
+        }
+      >
+        <button className="btn" onClick={deleteSaved} disabled={deleting || !usage || usage.meetings === 0}>
+          {deleting ? "Deleting…" : "Delete saved audio"}
+        </button>
+      </Field>
     </div>
   );
 }

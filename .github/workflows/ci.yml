@@ -42,12 +42,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # rust-cache restores build-script results but not the libraries sherpa-onnx-sys downloads
-      # into target/sherpa-onnx-prebuilt (and copies next to the binaries). When they are missing,
-      # forget its cached build so the build script runs again and fetches them.
+      # rust-cache restores sherpa-onnx-sys's build-script result but prunes the shared libraries it
+      # downloaded into target/sherpa-onnx-prebuilt and copied next to the binaries. Always drop
+      # both so its build script runs again and fetches the libraries fresh.
       - name: Restore sherpa-onnx libraries
         shell: bash
-        run: if [ ! -d target/sherpa-onnx-prebuilt ]; then cargo clean -p sherpa-onnx-sys; fi
+        run: |
+          rm -rf target/sherpa-onnx-prebuilt
+          cargo clean -p sherpa-onnx-sys
 
       - name: Formatting
         if: runner.os == 'Linux'

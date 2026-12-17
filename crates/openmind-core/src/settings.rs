@@ -102,12 +102,7 @@ pub struct DetectionSettings {
 
 impl Default for DetectionSettings {
     fn default() -> Self {
-        Self {
-            watch_apps: true,
-            calendar_urls: vec![],
-            remind_minutes_before: 1,
-            auto_start_calendar: false,
-        }
+        Self { watch_apps: true, calendar_urls: vec![], remind_minutes_before: 1, auto_start_calendar: false }
     }
 }
 

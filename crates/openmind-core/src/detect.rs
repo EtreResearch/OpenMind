@@ -24,6 +24,7 @@ const KNOWN_APPS: &[(&str, &str)] = &[
     ("zoom", "Zoom"),
     ("cpthost", "Zoom"),
     ("teams", "Microsoft Teams"),
+    ("msteams", "Microsoft Teams"),
     ("webex", "Webex"),
     ("atmgr", "Webex"),
     ("slack", "Slack"),
@@ -45,7 +46,13 @@ const IN_CALL_PROCESSES: &[(&str, &str)] = &[("cpthost", "Zoom"), ("atmgr", "Web
 pub fn app_display_name(process_or_path: &str) -> Option<&'static str> {
     let lower = process_or_path.to_lowercase();
     let file = lower.rsplit(['\\', '/', '#']).next().unwrap_or(&lower);
-    KNOWN_APPS.iter().find(|(k, _)| file.contains(k)).map(|(_, n)| *n)
+    // Match whole words of the file name ("Google Chrome Helper" → "chrome"), so short keys such as
+    // "arc" don't match unrelated processes like "searchpartyd".
+    let words: Vec<&str> = file.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    KNOWN_APPS
+        .iter()
+        .find(|(k, _)| words.iter().any(|w| if k.len() < 4 { w == k } else { w.starts_with(k) }))
+        .map(|(_, n)| *n)
 }
 
 /// Detect calls in progress. Never includes OpenMind itself.
@@ -170,7 +177,8 @@ mod mac {
     }
 
     pub fn default_input_running() -> bool {
-        let Some(dev) = get_u32(kAudioObjectSystemObject as AudioObjectID, kAudioHardwarePropertyDefaultInputDevice) else {
+        let Some(dev) = get_u32(kAudioObjectSystemObject as AudioObjectID, kAudioHardwarePropertyDefaultInputDevice)
+        else {
             return false;
         };
         dev != 0 && get_u32(dev, kAudioDevicePropertyDeviceIsRunningSomewhere).unwrap_or(0) != 0
@@ -276,5 +284,13 @@ END:VCALENDAR\r\n";
         assert_eq!(app_display_name(r"C:#Program Files#Zoom#bin#Zoom.exe"), Some("Zoom"));
         assert_eq!(app_display_name("MSTeams_8wekyb3d8bbwe"), Some("Microsoft Teams"));
         assert_eq!(app_display_name("notepad.exe"), None);
+        assert_eq!(
+            app_display_name("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper"),
+            Some("Browser")
+        );
+        assert_eq!(app_display_name("ms-teams.exe"), Some("Microsoft Teams"));
+        assert_eq!(app_display_name("zoom.us"), Some("Zoom"));
+        assert_eq!(app_display_name("Arc"), Some("Browser"));
+        assert_eq!(app_display_name("searchpartyd"), None);
     }
 }

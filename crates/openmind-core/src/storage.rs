@@ -184,7 +184,13 @@ impl Db {
 
     // ---- meetings -------------------------------------------------------------------------
 
-    pub fn create_meeting(&self, id: &str, title: &str, audio_path: Option<&str>, model: Option<&str>) -> Result<Meeting> {
+    pub fn create_meeting(
+        &self,
+        id: &str,
+        title: &str,
+        audio_path: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Meeting> {
         self.conn.lock().execute(
             "INSERT INTO meetings (id, title, created_at, status, audio_path, model) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, title, Utc::now(), MeetingStatus::Recording.as_str(), audio_path, model],
@@ -202,9 +208,8 @@ impl Db {
 
     pub fn list_meetings(&self, limit: u32, offset: u32) -> Result<Vec<Meeting>> {
         let c = self.conn.lock();
-        let mut st = c.prepare(&format!(
-            "SELECT {MEETING_COLS} FROM meetings m ORDER BY m.created_at DESC LIMIT ?1 OFFSET ?2"
-        ))?;
+        let mut st =
+            c.prepare(&format!("SELECT {MEETING_COLS} FROM meetings m ORDER BY m.created_at DESC LIMIT ?1 OFFSET ?2"))?;
         let rows = st.query_map(params![limit, offset], meeting_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -248,9 +253,8 @@ impl Db {
     /// Meetings left in `recording`/`processing` by a crash.
     pub fn interrupted_meetings(&self) -> Result<Vec<Meeting>> {
         let c = self.conn.lock();
-        let mut st = c.prepare(&format!(
-            "SELECT {MEETING_COLS} FROM meetings m WHERE m.status IN ('recording', 'processing')"
-        ))?;
+        let mut st =
+            c.prepare(&format!("SELECT {MEETING_COLS} FROM meetings m WHERE m.status IN ('recording', 'processing')"))?;
         let rows = st.query_map([], meeting_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -306,10 +310,9 @@ impl Db {
 
     pub fn update_segment_text(&self, segment_id: i64, text: &str) -> Result<()> {
         // Word timings no longer match edited text.
-        self.conn.lock().execute(
-            "UPDATE segments SET text = ?2, words = '[]' WHERE id = ?1",
-            params![segment_id, text],
-        )?;
+        self.conn
+            .lock()
+            .execute("UPDATE segments SET text = ?2, words = '[]' WHERE id = ?1", params![segment_id, text])?;
         Ok(())
     }
 
@@ -361,24 +364,39 @@ impl Db {
              ORDER BY bm25(segments_fts), m.created_at DESC
              LIMIT ?2",
         )?;
-        for r in st.query_map(params![q, limit], |r| {
-            Ok(SearchHit {
-                meeting_id: r.get(0)?,
-                meeting_title: r.get(1)?,
-                created_at: r.get(2)?,
-                segment_id: r.get(3)?,
-                start: r.get(4)?,
-                speaker: r.get(5)?,
-                snippet: r.get(6)?,
-            })
-        })? {
-            hits.push(r?);
+        let mut run = |q: &str| -> Result<Vec<SearchHit>> {
+            st.query_map(params![q, limit], |r| {
+                Ok(SearchHit {
+                    meeting_id: r.get(0)?,
+                    meeting_title: r.get(1)?,
+                    created_at: r.get(2)?,
+                    segment_id: r.get(3)?,
+                    start: r.get(4)?,
+                    speaker: r.get(5)?,
+                    snippet: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+        };
+        let mut found = run(&q)?;
+        // No paragraph has every word: fall back to paragraphs with any of them, best first.
+        if found.is_empty() {
+            if let Some(any) = fts_query_any(query).filter(|a| *a != q) {
+                found = run(&any)?;
+            }
         }
+        hits.extend(found);
         Ok(hits)
     }
 
     /// Best-matching segments within one meeting (or all meetings), for chat context.
-    pub fn relevant_segments(&self, meeting_id: Option<&str>, query: &str, limit: u32) -> Result<Vec<(String, StoredSegment)>> {
+    pub fn relevant_segments(
+        &self,
+        meeting_id: Option<&str>,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, StoredSegment)>> {
         let Some(q) = fts_query_any(query) else { return Ok(vec![]) };
         let c = self.conn.lock();
         let mut st = c.prepare(
@@ -392,7 +410,13 @@ impl Db {
                 r.get::<_, String>(0)?,
                 StoredSegment {
                     id: r.get(1)?,
-                    segment: Segment { start: r.get(2)?, end: r.get(3)?, speaker: r.get(4)?, text: r.get(5)?, words: vec![] },
+                    segment: Segment {
+                        start: r.get(2)?,
+                        end: r.get(3)?,
+                        speaker: r.get(4)?,
+                        text: r.get(5)?,
+                        words: vec![],
+                    },
                 },
             ))
         })?;
@@ -430,7 +454,13 @@ impl Db {
             "INSERT INTO chat_messages (meeting_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![meeting_id, role, content, now],
         )?;
-        Ok(ChatMessage { id: c.last_insert_rowid(), meeting_id: meeting_id.map(String::from), role: role.into(), content: content.into(), created_at: now })
+        Ok(ChatMessage {
+            id: c.last_insert_rowid(),
+            meeting_id: meeting_id.map(String::from),
+            role: role.into(),
+            content: content.into(),
+            created_at: now,
+        })
     }
 
     pub fn chat_messages(&self, meeting_id: Option<&str>) -> Result<Vec<ChatMessage>> {
@@ -440,7 +470,13 @@ impl Db {
              WHERE meeting_id IS ?1 ORDER BY id",
         )?;
         let rows = st.query_map([meeting_id], |r| {
-            Ok(ChatMessage { id: r.get(0)?, meeting_id: r.get(1)?, role: r.get(2)?, content: r.get(3)?, created_at: r.get(4)? })
+            Ok(ChatMessage {
+                id: r.get(0)?,
+                meeting_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                created_at: r.get(4)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -465,7 +501,11 @@ mod tests {
         let m = db.create_meeting("m1", "Quarterly planning", Some("/x/mix.wav"), None).unwrap();
         assert_eq!(m.status, MeetingStatus::Recording);
         db.append_segment("m1", &seg("We should ship the roadmap in March", 0.0, "S1")).unwrap();
-        db.replace_segments("m1", &[seg("Budget review for marketing", 0.0, "S1"), seg("Hiring two engineers", 2.0, "S2")]).unwrap();
+        db.replace_segments(
+            "m1",
+            &[seg("Budget review for marketing", 0.0, "S1"), seg("Hiring two engineers", 2.0, "S2")],
+        )
+        .unwrap();
         assert_eq!(db.segments("m1").unwrap().len(), 2);
 
         let hits = db.search("engin", 10).unwrap();
@@ -473,6 +513,8 @@ mod tests {
         assert!(hits[0].snippet.contains("[[engineers]]"), "{}", hits[0].snippet);
         assert!(db.search("roadmap", 10).unwrap().is_empty(), "replaced text must leave the index");
         assert_eq!(db.search("quarterly", 10).unwrap().len(), 1, "title match");
+        assert_eq!(db.search("budget engineers", 10).unwrap().len(), 2, "any-word fallback");
+        assert_eq!(db.search("budget marketing", 10).unwrap().len(), 1, "all words in one paragraph");
 
         let id = db.segments("m1").unwrap()[1].id;
         db.update_segment_text(id, "Hiring three engineers").unwrap();

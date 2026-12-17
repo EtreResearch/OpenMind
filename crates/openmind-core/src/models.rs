@@ -91,7 +91,7 @@ pub static CATALOG: &[ModelSpec] = &[
             archive: true,
         }],
         recommended: true,
-        speed_hint: "~30x real time",
+        speed_hint: "fast: roughly 5-30x real time on a laptop CPU",
     },
     ModelSpec {
         id: "parakeet-tdt-0.6b-v3",
@@ -101,8 +101,8 @@ pub static CATALOG: &[ModelSpec] = &[
         description: "Multilingual Parakeet (bg, cs, da, de, el, en, es, et, fi, fr, hr, hu, it, lt, \
                       lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk) with automatic language detection.",
         languages: &[
-            "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv",
-            "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+            "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl",
+            "pt", "ro", "ru", "sk", "sl", "sv", "uk",
         ],
         license: "CC-BY-4.0",
         files: &[ModelFile {
@@ -112,7 +112,7 @@ pub static CATALOG: &[ModelSpec] = &[
             archive: true,
         }],
         recommended: false,
-        speed_hint: "~30x real time",
+        speed_hint: "fast: roughly 5-30x real time on a laptop CPU",
     },
     ModelSpec {
         id: "parakeet-unified-en-0.6b",
@@ -126,7 +126,7 @@ pub static CATALOG: &[ModelSpec] = &[
         license: "NVIDIA Open Model License",
         files: &[],
         recommended: false,
-        speed_hint: "~25x real time",
+        speed_hint: "fast: roughly 5-30x real time on a laptop CPU",
     },
     ModelSpec {
         id: "whisper-large-v3-turbo-q5",
@@ -144,7 +144,7 @@ pub static CATALOG: &[ModelSpec] = &[
             archive: false,
         }],
         recommended: false,
-        speed_hint: "~5x real time on CPU, faster with GPU",
+        speed_hint: "~1-5x real time on CPU, much faster with Metal",
     },
     ModelSpec {
         id: "whisper-large-v3-turbo",
@@ -161,7 +161,7 @@ pub static CATALOG: &[ModelSpec] = &[
             archive: false,
         }],
         recommended: false,
-        speed_hint: "~3x real time on CPU, faster with GPU",
+        speed_hint: "~0.5-3x real time on CPU, much faster with Metal",
     },
     ModelSpec {
         id: "whisper-base-en",
@@ -292,11 +292,7 @@ pub struct DownloadProgress {
 }
 
 /// Download, verify and unpack a catalog model. Resumes partially downloaded files.
-pub async fn download(
-    paths: &Paths,
-    id: &str,
-    mut on_progress: impl FnMut(DownloadProgress) + Send,
-) -> Result<()> {
+pub async fn download(paths: &Paths, id: &str, mut on_progress: impl FnMut(DownloadProgress) + Send) -> Result<()> {
     let spec = spec(id).ok_or_else(|| anyhow!("unknown model {id}"))?;
     if spec.files.is_empty() {
         bail!("{} cannot be downloaded; import an exported folder instead", spec.name);
@@ -307,9 +303,7 @@ pub async fn download(
     let dir = paths.model_dir(id);
     std::fs::create_dir_all(&dir)?;
     let total = spec.download_size();
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("OpenMind/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+    let client = reqwest::Client::builder().user_agent(concat!("OpenMind/", env!("CARGO_PKG_VERSION"))).build()?;
 
     let mut done_before = 0u64;
     for file in spec.files {
@@ -332,12 +326,8 @@ pub async fn download(
             if !resumed {
                 have = 0;
             }
-            let mut out = std::fs::OpenOptions::new()
-                .create(true)
-                .append(resumed)
-                .write(true)
-                .truncate(!resumed)
-                .open(&part)?;
+            let mut out =
+                std::fs::OpenOptions::new().create(true).append(resumed).write(true).truncate(!resumed).open(&part)?;
             let mut stream = resp.bytes_stream();
             let mut last_emit = 0u64;
             while let Some(chunk) = stream.next().await {
@@ -444,7 +434,9 @@ fn extract_tar_bz2(archive: &Path, dest: &Path) -> Result<()> {
         let path = entry.path()?.into_owned();
         let rel: PathBuf = path.components().skip(1).collect();
         let name = rel.to_string_lossy();
-        if rel.components().count() != 1 || !(name.ends_with(".onnx") || name.ends_with(".txt") || name.ends_with(".vocab") || name == "LICENSE") {
+        if rel.components().count() != 1
+            || !(name.ends_with(".onnx") || name.ends_with(".txt") || name.ends_with(".vocab") || name == "LICENSE")
+        {
             continue; // test wavs, export scripts, READMEs
         }
         // Path components are validated above (single, plain file name), so this cannot escape `dest`.
@@ -463,10 +455,7 @@ pub fn find_file(dir: &Path, pred: impl Fn(&str) -> bool) -> Result<PathBuf> {
     matches.sort();
     // Prefer int8 builds when both exist.
     matches.sort_by_key(|p| !p.to_string_lossy().contains("int8"));
-    matches
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("no matching model file in {}", dir.display()))
+    matches.into_iter().next().ok_or_else(|| anyhow!("no matching model file in {}", dir.display()))
 }
 
 /// Files that make up a NeMo transducer export.

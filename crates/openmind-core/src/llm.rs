@@ -37,9 +37,7 @@ pub struct LlmClient {
 
 impl LlmClient {
     pub fn new(settings: LlmSettings) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .build()?;
+        let http = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).build()?;
         Ok(Self { http, settings })
     }
 
@@ -68,7 +66,9 @@ impl LlmClient {
             .auth(self.http.get(self.url("models")))
             .send()
             .await
-            .with_context(|| format!("cannot reach {}. Is Ollama (or your LLM server) running?", self.settings.base_url))?
+            .with_context(|| {
+                format!("cannot reach {}. Is Ollama (or your LLM server) running?", self.settings.base_url)
+            })?
             .error_for_status()?;
         let mut ids: Vec<String> = resp.json::<List>().await?.data.into_iter().map(|i| i.id).collect();
         ids.sort();
@@ -87,11 +87,10 @@ impl LlmClient {
             "stream": true,
             "temperature": 0.2,
         });
-        let resp = self
-            .auth(self.http.post(self.url("chat/completions")).json(&body))
-            .send()
-            .await
-            .with_context(|| format!("cannot reach {}. Is Ollama (or your LLM server) running?", self.settings.base_url))?;
+        let resp =
+            self.auth(self.http.post(self.url("chat/completions")).json(&body)).send().await.with_context(|| {
+                format!("cannot reach {}. Is Ollama (or your LLM server) running?", self.settings.base_url)
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -302,8 +301,16 @@ pub async fn answer(
             let hits = db.relevant_segments(None, question, 60)?;
             let mut out = String::from("Excerpts from the user's meetings:\n");
             for (mid, s) in hits {
-                let title = db.meeting(&mid).map(|m| format!("{} ({})", m.title, m.created_at.format("%Y-%m-%d"))).unwrap_or_default();
-                out.push_str(&format!("- {title} [{}] {}: {}\n", clock(s.segment.start), s.segment.speaker.unwrap_or_default(), s.segment.text));
+                let title = db
+                    .meeting(&mid)
+                    .map(|m| format!("{} ({})", m.title, m.created_at.format("%Y-%m-%d")))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "- {title} [{}] {}: {}\n",
+                    clock(s.segment.start),
+                    s.segment.speaker.unwrap_or_default(),
+                    s.segment.text
+                ));
                 if out.len() > budget {
                     break;
                 }

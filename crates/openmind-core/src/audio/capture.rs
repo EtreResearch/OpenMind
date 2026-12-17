@@ -137,6 +137,8 @@ pub struct Recorder {
     started: Instant,
     paused_total: Arc<Mutex<Duration>>,
     paused_at: Option<Instant>,
+    /// Sources that failed to open, e.g. "System audio unavailable: …". Known at start.
+    pub start_warnings: Vec<String>,
 }
 
 impl Recorder {
@@ -188,11 +190,11 @@ impl Recorder {
             drop(streams);
         })?;
 
-        let (opened, warnings) = ready_rx
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| anyhow!("audio devices did not respond"))??;
+        let (opened, warnings) =
+            ready_rx.recv_timeout(Duration::from_secs(10)).map_err(|_| anyhow!("audio devices did not respond"))??;
 
         let started = Instant::now();
+        let start_warnings = warnings.clone();
         let mixer = MixerThread {
             cfg,
             rx,
@@ -216,6 +218,7 @@ impl Recorder {
             started,
             paused_total,
             paused_at: None,
+            start_warnings,
         })
     }
 
@@ -249,11 +252,7 @@ impl Recorder {
         if let Some(t) = self.capture_thread.take() {
             let _ = t.join();
         }
-        self.mixer_thread
-            .take()
-            .expect("mixer thread")
-            .join()
-            .map_err(|_| anyhow!("mixer thread panicked"))?
+        self.mixer_thread.take().expect("mixer thread").join().map_err(|_| anyhow!("mixer thread panicked"))?
     }
 }
 
@@ -296,7 +295,12 @@ fn open_system(host: &cpal::Host, tx: Sender<Msg>) -> Result<(cpal::Stream, u32)
     }
 }
 
-fn build(dev: &cpal::Device, cfg: cpal::SupportedStreamConfig, src: Source, tx: Sender<Msg>) -> Result<(cpal::Stream, u32)> {
+fn build(
+    dev: &cpal::Device,
+    cfg: cpal::SupportedStreamConfig,
+    src: Source,
+    tx: Sender<Msg>,
+) -> Result<(cpal::Stream, u32)> {
     let rate = cfg.sample_rate();
     let channels = cfg.channels() as usize;
     let sc: cpal::StreamConfig = cfg.config();
@@ -312,7 +316,13 @@ fn build(dev: &cpal::Device, cfg: cpal::SupportedStreamConfig, src: Source, tx: 
     Ok((stream, rate))
 }
 
-fn build_typed<T>(dev: &cpal::Device, sc: cpal::StreamConfig, channels: usize, src: Source, tx: Sender<Msg>) -> Result<cpal::Stream>
+fn build_typed<T>(
+    dev: &cpal::Device,
+    sc: cpal::StreamConfig,
+    channels: usize,
+    src: Source,
+    tx: Sender<Msg>,
+) -> Result<cpal::Stream>
 where
     T: SizedSample + Send + 'static,
     f32: FromSample<T>,
@@ -369,9 +379,7 @@ impl Mixer {
 
     pub fn mix(tracks: &[Vec<f32>]) -> Vec<f32> {
         let n = tracks.first().map(|t| t.len()).unwrap_or(0);
-        (0..n)
-            .map(|i| tracks.iter().map(|t| t[i]).sum::<f32>().clamp(-1.0, 1.0))
-            .collect()
+        (0..n).map(|i| tracks.iter().map(|t| t[i]).sum::<f32>().clamp(-1.0, 1.0)).collect()
     }
 }
 
@@ -396,7 +404,9 @@ impl MixerThread {
             .opened
             .iter()
             .map(|(_, rate)| {
-                (*rate != SAMPLE_RATE).then(|| sherpa_onnx::LinearResampler::create(*rate as i32, SAMPLE_RATE as i32)).flatten()
+                (*rate != SAMPLE_RATE)
+                    .then(|| sherpa_onnx::LinearResampler::create(*rate as i32, SAMPLE_RATE as i32))
+                    .flatten()
             })
             .collect();
         let mix_path = self.cfg.out_dir.join("mix.wav");
@@ -422,6 +432,7 @@ impl MixerThread {
         let sys_i = idx(Source::System);
 
         let mut finishing = false;
+        let mut last_flush = Instant::now();
         loop {
             // Drain everything the callbacks produced.
             let deadline = Instant::now() + Duration::from_millis(50);
@@ -475,6 +486,14 @@ impl MixerThread {
             }
             if finishing {
                 break;
+            }
+            // Keep the WAV header valid on disk so a crash loses at most a few seconds.
+            if last_flush.elapsed() > Duration::from_secs(5) {
+                last_flush = Instant::now();
+                mix_w.flush()?;
+                for w in src_w.iter_mut().flatten() {
+                    w.flush()?;
+                }
             }
         }
 

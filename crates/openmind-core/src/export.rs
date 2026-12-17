@@ -82,7 +82,11 @@ pub fn to_markdown(i: &ExportInput) -> String {
 }
 
 pub fn to_text(i: &ExportInput) -> String {
-    let mut out = format!("{}\n{}\n\n", i.meeting.title, i.meeting.created_at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"));
+    let mut out = format!(
+        "{}\n{}\n\n",
+        i.meeting.title,
+        i.meeting.created_at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+    );
     for s in i.segments {
         out.push_str(&format!("[{}] {}: {}\n", clock(s.start), speaker(s), s.text));
     }
@@ -131,16 +135,18 @@ pub fn to_docx(i: &ExportInput) -> Result<Vec<u8>> {
     let m = i.meeting;
     let mut doc = Docx::new()
         .add_paragraph(Paragraph::new().add_run(Run::new().add_text(&m.title).bold().size(40)))
-        .add_paragraph(Paragraph::new().add_run(
-            Run::new()
-                .add_text(format!(
-                    "{} · {}",
-                    m.created_at.with_timezone(&chrono::Local).format("%A %e %B %Y, %H:%M"),
-                    clock(m.duration_sec)
-                ))
-                .italic()
-                .color("666666"),
-        ));
+        .add_paragraph(
+            Paragraph::new().add_run(
+                Run::new()
+                    .add_text(format!(
+                        "{} · {}",
+                        m.created_at.with_timezone(&chrono::Local).format("%A %e %B %Y, %H:%M"),
+                        clock(m.duration_sec)
+                    ))
+                    .italic()
+                    .color("666666"),
+            ),
+        );
     if let Some(s) = i.summary {
         for line in s.markdown.lines() {
             let t = line.trim();
@@ -202,7 +208,13 @@ mod tests {
             transcript_kind: None,
             has_summary: false,
         };
-        let segs = vec![Segment { start: 1.5, end: 3.25, text: "Hello team.".into(), speaker: Some("You".into()), words: vec![] }];
+        let segs = vec![Segment {
+            start: 1.5,
+            end: 3.25,
+            text: "Hello team.".into(),
+            speaker: Some("You".into()),
+            words: vec![],
+        }];
         (m, segs)
     }
 

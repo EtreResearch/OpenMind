@@ -28,7 +28,8 @@ impl Diarizer {
     pub fn new(paths: &Paths, num_speakers: u32, threshold: f32, threads: i32) -> Result<Self> {
         // Full-precision segmentation is only 6 MB and noticeably better than int8 at turn boundaries.
         let seg_dir = paths.model_dir("pyannote-segmentation-3.0");
-        let seg = find_file(&seg_dir, |n| n == "model.onnx").or_else(|_| find_file(&seg_dir, |n| n.ends_with(".onnx")))?;
+        let seg =
+            find_file(&seg_dir, |n| n == "model.onnx").or_else(|_| find_file(&seg_dir, |n| n.ends_with(".onnx")))?;
         let emb = find_file(&paths.model_dir("wespeaker-resnet34"), |n| n.ends_with(".onnx"))?;
         let cfg = OfflineSpeakerDiarizationConfig {
             segmentation: OfflineSpeakerSegmentationModelConfig {
@@ -54,7 +55,8 @@ impl Diarizer {
             min_duration_on: 0.3,
             min_duration_off: 0.5,
         };
-        let inner = OfflineSpeakerDiarization::create(&cfg).ok_or_else(|| anyhow!("failed to load diarization models"))?;
+        let inner =
+            OfflineSpeakerDiarization::create(&cfg).ok_or_else(|| anyhow!("failed to load diarization models"))?;
         Ok(Self { inner })
     }
 
@@ -96,10 +98,7 @@ pub fn speaker_at(turns: &[Turn], start: f32, end: f32) -> Option<i32> {
         return Some(s);
     }
     let mid = (start + end) / 2.0;
-    turns
-        .iter()
-        .min_by(|a, b| dist(a, mid).total_cmp(&dist(b, mid)))
-        .map(|t| t.speaker)
+    turns.iter().min_by(|a, b| dist(a, mid).total_cmp(&dist(b, mid))).map(|t| t.speaker)
 }
 
 fn dist(t: &Turn, x: f32) -> f32 {
@@ -117,7 +116,7 @@ fn dist(t: &Turn, x: f32) -> f32 {
 pub fn words_to_segments(words: &[Word], turns: &[Turn]) -> Vec<Segment> {
     let mut out: Vec<Segment> = vec![];
     for w in words {
-        let spk = speaker_at(turns, w.start, w.end).map(|s| format!("S{}", s + 1));
+        let spk = speaker_at(turns, w.start, w.end).map(|s| format!("Speaker {}", s + 1));
         let start_new = match out.last() {
             None => true,
             Some(last) => {
@@ -128,7 +127,13 @@ pub fn words_to_segments(words: &[Word], turns: &[Turn]) -> Vec<Segment> {
             }
         };
         if start_new {
-            out.push(Segment { start: w.start, end: w.end, text: w.text.clone(), speaker: spk, words: vec![w.clone()] });
+            out.push(Segment {
+                start: w.start,
+                end: w.end,
+                text: w.text.clone(),
+                speaker: spk,
+                words: vec![w.clone()],
+            });
         } else if let Some(last) = out.last_mut() {
             last.text.push(' ');
             last.text.push_str(&w.text);
@@ -172,16 +177,13 @@ mod tests {
 
     #[test]
     fn assigns_by_overlap_and_splits_on_speaker_change() {
-        let turns = [
-            Turn { start: 0.0, end: 2.0, speaker: 0 },
-            Turn { start: 2.0, end: 4.0, speaker: 1 },
-        ];
+        let turns = [Turn { start: 0.0, end: 2.0, speaker: 0 }, Turn { start: 2.0, end: 4.0, speaker: 1 }];
         let words = [w("Hi", 0.1, 0.4), w("there.", 0.5, 0.9), w("Hello", 2.2, 2.6), w("back.", 2.7, 3.0)];
         let segs = words_to_segments(&words, &turns);
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0].text, "Hi there.");
-        assert_eq!(segs[0].speaker.as_deref(), Some("S1"));
-        assert_eq!(segs[1].speaker.as_deref(), Some("S2"));
+        assert_eq!(segs[0].speaker.as_deref(), Some("Speaker 1"));
+        assert_eq!(segs[1].speaker.as_deref(), Some("Speaker 2"));
     }
 
     #[test]

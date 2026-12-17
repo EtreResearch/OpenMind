@@ -39,7 +39,13 @@ async fn main() -> Result<()> {
                 println!(
                     "{:<28} {:<10} {:>7} MB  {}",
                     m.spec.id,
-                    if m.installed { "installed" } else if m.importable { "import" } else { "-" },
+                    if m.installed {
+                        "installed"
+                    } else if m.importable {
+                        "import"
+                    } else {
+                        "-"
+                    },
                     m.download_size / 1_000_000,
                     m.spec.name
                 );
@@ -184,7 +190,9 @@ async fn main() -> Result<()> {
             )?;
             let live = live::spawn(&paths, engine, Default::default(), rx, |e| match e {
                 live::LiveEvent::Partial { text, .. } => eprint!("\r… {text}"),
-                live::LiveEvent::Final { segment } => eprintln!("\r[{}] {}", export::clock(segment.start), segment.text),
+                live::LiveEvent::Final { segment } => {
+                    eprintln!("\r[{}] {}", export::clock(segment.start), segment.text)
+                }
             })?;
             std::thread::sleep(std::time::Duration::from_secs(secs));
             let info = rec.stop()?;
@@ -195,7 +203,16 @@ async fn main() -> Result<()> {
             eprintln!("saved {:.1} s to {}", info.duration_sec, info.mix_path.display());
         }
         _ => {
-            eprintln!("{}", include_str!("cli.rs").lines().skip(3).take(14).map(|l| l.trim_start_matches("//! ")).collect::<Vec<_>>().join("\n"));
+            eprintln!(
+                "{}",
+                include_str!("cli.rs")
+                    .lines()
+                    .skip(3)
+                    .take(14)
+                    .map(|l| l.trim_start_matches("//! "))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
         }
     }
     Ok(())

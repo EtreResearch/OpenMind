@@ -105,7 +105,8 @@ mod tests {
 
         // Currency symbols start a word even without a space token.
         let toks: Vec<String> = [" extra", "$", "1", "5"].iter().map(|s| s.to_string()).collect();
-        let text: Vec<_> = tokens_to_words(&toks, &[0.0, 0.3, 0.4, 0.5], None, 1.0).into_iter().map(|w| w.text).collect();
+        let text: Vec<_> =
+            tokens_to_words(&toks, &[0.0, 0.3, 0.4, 0.5], None, 1.0).into_iter().map(|w| w.text).collect();
         assert_eq!(text, ["extra", "$15"]);
         assert_eq!(w[0].start, 0.0);
         assert!((w[0].end - 0.5).abs() < 1e-6);

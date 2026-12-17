@@ -96,6 +96,7 @@ pub fn run(
             label_you(&mut segments, &env, !turns.is_empty());
         }
     }
+    renumber_speakers(&mut segments);
     progress(Stage::Finishing, 1.0);
 
     Ok(FinalResult { segments, language, duration_sec: duration, diarized: !turns.is_empty() })
@@ -109,6 +110,23 @@ fn spread_words(text: &str, start: f32, end: f32) -> Vec<Word> {
         .enumerate()
         .map(|(i, t)| Word { text: t.to_string(), start: start + i as f32 * step, end: start + (i + 1) as f32 * step })
         .collect()
+}
+
+/// Number anonymous speakers in order of first appearance, so the first voice is "Speaker 1".
+fn renumber_speakers(segments: &mut [Segment]) {
+    let mut order: Vec<String> = vec![];
+    for s in segments.iter() {
+        if let Some(spk) = &s.speaker {
+            if spk.starts_with("Speaker ") && !order.contains(spk) {
+                order.push(spk.clone());
+            }
+        }
+    }
+    for s in segments.iter_mut() {
+        if let Some(i) = s.speaker.as_ref().and_then(|spk| order.iter().position(|o| o == spk)) {
+            s.speaker = Some(format!("Speaker {}", i + 1));
+        }
+    }
 }
 
 /// With diarization: the speaker whose audio comes mostly from the microphone becomes "You".
@@ -127,10 +145,7 @@ fn label_you(segments: &mut [Segment], env: &EnergyEnvelope, diarized: bool) {
                 None => stats.push((spk.clone(), r * d, d)),
             }
         }
-        let best = stats
-            .iter()
-            .map(|(k, sum, d)| (k.clone(), sum / d.max(1e-3)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let best = stats.iter().map(|(k, sum, d)| (k.clone(), sum / d.max(1e-3))).max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((spk, ratio)) = best {
             if ratio > 0.65 {
                 for s in segments.iter_mut().filter(|s| s.speaker.as_deref() == Some(spk.as_str())) {
@@ -151,17 +166,23 @@ fn label_you(segments: &mut [Segment], env: &EnergyEnvelope, diarized: bool) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn speakers_numbered_by_first_appearance() {
+        let seg =
+            |spk: &str| Segment { start: 0.0, end: 1.0, text: "x".into(), speaker: Some(spk.into()), words: vec![] };
+        let mut segs = vec![seg("Speaker 3"), seg("You"), seg("Speaker 1"), seg("Speaker 3")];
+        renumber_speakers(&mut segs);
+        let got: Vec<_> = segs.iter().map(|s| s.speaker.clone().unwrap()).collect();
+        assert_eq!(got, ["Speaker 1", "You", "Speaker 2", "Speaker 1"]);
+    }
+
     fn seg(spk: &str, s: f32, e: f32) -> Segment {
         Segment { start: s, end: e, text: "x".into(), speaker: Some(spk.into()), words: vec![] }
     }
 
     #[test]
     fn labels_mic_speaker_as_you() {
-        let env = EnergyEnvelope {
-            hop_sec: 1.0,
-            mic: vec![1.0, 1.0, 0.0, 0.0],
-            system: vec![0.0, 0.0, 1.0, 1.0],
-        };
+        let env = EnergyEnvelope { hop_sec: 1.0, mic: vec![1.0, 1.0, 0.0, 0.0], system: vec![0.0, 0.0, 1.0, 1.0] };
         let mut segs = vec![seg("S1", 0.0, 2.0), seg("S2", 2.0, 4.0)];
         label_you(&mut segs, &env, true);
         assert_eq!(segs[0].speaker.as_deref(), Some("You"));

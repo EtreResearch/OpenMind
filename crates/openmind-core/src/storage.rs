@@ -252,10 +252,13 @@ impl Db {
     }
 
     /// Finished meetings that still have audio on disk (candidates for freeing space).
+    /// A meeting whose final pass failed is `ready` with its live transcript and an
+    /// error; it keeps its audio so the final pass can be retried.
     pub fn ready_meetings_with_audio(&self) -> Result<Vec<Meeting>> {
         let c = self.conn.lock();
         let mut st = c.prepare(&format!(
-            "SELECT {MEETING_COLS} FROM meetings m WHERE m.status = 'ready' AND m.audio_path IS NOT NULL"
+            "SELECT {MEETING_COLS} FROM meetings m
+             WHERE m.status = 'ready' AND m.error IS NULL AND m.audio_path IS NOT NULL"
         ))?;
         let rows = st.query_map([], meeting_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -568,6 +571,9 @@ mod tests {
         db.set_status("busy", MeetingStatus::Processing, None).unwrap();
         db.create_meeting("failed", "Failed", Some("/x/failed/mix.wav"), None).unwrap();
         db.set_status("failed", MeetingStatus::Error, Some("boom")).unwrap();
+        // Final pass failed but the live transcript was kept: ready, with the error.
+        db.create_meeting("live", "Live only", Some("/x/live/mix.wav"), None).unwrap();
+        db.set_status("live", MeetingStatus::Ready, Some("final pass failed")).unwrap();
 
         let ids: Vec<String> = db.ready_meetings_with_audio().unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["done"]); // processing and failed meetings still need their audio

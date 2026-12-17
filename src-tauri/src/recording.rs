@@ -121,16 +121,23 @@ pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
             while running.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(100));
                 let st = app_c.state::<AppState>();
-                let (elapsed, paused, failure) = match st.recording.lock().as_ref() {
-                    Some(r) => (r.recorder.elapsed(), r.recorder.is_paused(), r.recorder.failure()),
+                let (elapsed, paused, ended, notices) = match st.recording.lock().as_ref() {
+                    Some(r) => {
+                        (r.recorder.elapsed(), r.recorder.is_paused(), r.recorder.ended(), r.recorder.take_notices())
+                    }
                     None => break,
                 };
-                if failure.is_some() {
-                    // Audio is no longer being saved (e.g. the disk is full): stop now, keeping what
-                    // was recorded, rather than appear to record while losing the meeting.
-                    if let Err(e) = stop(&app_c) {
-                        let _ = app_c.emit("app-error", format!("{e:#}"));
-                    }
+                for n in notices {
+                    let _ = app_c.emit("recording-warning", n); // e.g. one of two sources unplugged
+                }
+                if let Some(reason) = ended {
+                    // Nothing more can be recorded (devices gone, or the disk is full): stop now,
+                    // keeping what was recorded, rather than appear to record while losing the meeting.
+                    let msg = match stop(&app_c) {
+                        Ok(_) => format!("Recording stopped: {reason}"),
+                        Err(e) => format!("{e:#}"),
+                    };
+                    let _ = app_c.emit("app-error", msg);
                     break;
                 }
                 let (mic, system) = levels.get();

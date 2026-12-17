@@ -39,6 +39,19 @@ pub enum Source {
     System = 1,
 }
 
+impl Source {
+    fn label(self) -> &'static str {
+        match self {
+            Source::Mic => "Microphone",
+            Source::System => "System audio",
+        }
+    }
+}
+
+/// A microphone that delivers nothing for this long has stopped (unplugged, driver reset). Not
+/// applied to system audio: loopback capture legitimately delivers no data while nothing plays.
+const MIC_STALL: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
+
 #[derive(Debug, Clone)]
 pub struct RecorderConfig {
     pub out_dir: PathBuf,
@@ -126,6 +139,8 @@ pub fn list_input_devices() -> Vec<String> {
 
 enum Msg {
     Audio(Source, Vec<f32>),
+    /// The device behind this source went away.
+    Lost(Source, String),
 }
 
 pub struct Recorder {
@@ -139,8 +154,11 @@ pub struct Recorder {
     paused_at: Option<Instant>,
     /// Sources that failed to open, e.g. "System audio unavailable: …". Known at start.
     pub start_warnings: Vec<String>,
-    /// Set when the mixer thread stops on an error (e.g. the disk is full) before `stop`.
-    failure: Arc<Mutex<Option<String>>>,
+    /// Set when recording ended by itself before `stop`: a write error (e.g. the disk is full) or
+    /// every input device gone.
+    ended: Arc<Mutex<Option<String>>>,
+    /// Problems found while recording that it survives, e.g. one of two sources disconnected.
+    notices: Arc<Mutex<Vec<String>>>,
 }
 
 impl Recorder {
@@ -206,6 +224,8 @@ impl Recorder {
 
         let started = Instant::now();
         let start_warnings = warnings.clone();
+        let ended = Arc::new(Mutex::new(None));
+        let notices = Arc::new(Mutex::new(Vec::new()));
         let mixer = MixerThread {
             cfg,
             rx,
@@ -217,14 +237,15 @@ impl Recorder {
             levels: levels.clone(),
             live_tx,
             started,
+            ended: ended.clone(),
+            notices: notices.clone(),
         };
-        let failure = Arc::new(Mutex::new(None));
-        let (failure_c, stop_c) = (failure.clone(), stop.clone());
+        let (ended_c, stop_c) = (ended.clone(), stop.clone());
         let mixer_thread = std::thread::Builder::new().name("openmind-mixer".into()).spawn(move || {
             let result = mixer.run();
             if let Err(e) = &result {
                 // Nothing is being saved any more: close the devices and let the owner know.
-                *failure_c.lock() = Some(format!("{e:#}"));
+                *ended_c.lock() = Some(format!("{e:#}"));
                 stop_c.store(true, Ordering::SeqCst);
             }
             result
@@ -240,7 +261,8 @@ impl Recorder {
             paused_total,
             paused_at: None,
             start_warnings,
-            failure,
+            ended,
+            notices,
         })
     }
 
@@ -258,10 +280,15 @@ impl Recorder {
         }
     }
 
-    /// Why recording stopped by itself, if it did. Poll this while recording and call `stop`
-    /// (which returns the same error) when it is set.
-    pub fn failure(&self) -> Option<String> {
-        self.failure.lock().clone()
+    /// Why recording ended by itself, if it did. Poll this while recording and call `stop` when it
+    /// is set (which returns an error if audio could not be written).
+    pub fn ended(&self) -> Option<String> {
+        self.ended.lock().clone()
+    }
+
+    /// Problems found since the last call that recording continues through.
+    pub fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notices.lock())
     }
 
     pub fn is_paused(&self) -> bool {
@@ -355,6 +382,7 @@ where
     T: SizedSample + Send + 'static,
     f32: FromSample<T>,
 {
+    let err_tx = tx.clone();
     let stream = dev.build_input_stream::<T, _, _>(
         sc,
         move |data: &[T], _| {
@@ -368,7 +396,12 @@ where
             // Never block the audio callback; drop if the mixer is badly behind.
             let _ = tx.try_send(Msg::Audio(src, mono));
         },
-        move |e| log::error!("audio stream error ({src:?}): {e}"),
+        move |e| {
+            log::error!("audio stream error ({src:?}): {e}");
+            if e.kind() == cpal::ErrorKind::DeviceNotAvailable {
+                let _ = err_tx.try_send(Msg::Lost(src, "device disconnected".into()));
+            }
+        },
         None,
     )?;
     Ok(stream)
@@ -422,6 +455,8 @@ struct MixerThread {
     levels: Arc<AudioLevels>,
     live_tx: Option<Sender<Vec<f32>>>,
     started: Instant,
+    ended: Arc<Mutex<Option<String>>>,
+    notices: Arc<Mutex<Vec<String>>>,
 }
 
 impl MixerThread {
@@ -461,20 +496,54 @@ impl MixerThread {
 
         let mut finishing = false;
         let mut last_flush = Instant::now();
+        let mut last_seen = vec![Instant::now(); n];
+        let mut lost = vec![false; n];
+        let mut last_tick = Instant::now();
         loop {
+            // After the computer slept, every device was silent: that is not a lost microphone.
+            if last_tick.elapsed() > Duration::from_secs(1) {
+                last_seen.fill(Instant::now());
+            }
+            last_tick = Instant::now();
             // Drain everything the callbacks produced.
             let deadline = Instant::now() + Duration::from_millis(50);
-            while let Ok(Msg::Audio(src, data)) = self.rx.recv_deadline(deadline) {
+            let mut newly_lost: Vec<(usize, String)> = vec![];
+            while let Ok(msg) = self.rx.recv_deadline(deadline) {
+                let (src, data) = match msg {
+                    Msg::Audio(src, data) => (src, data),
+                    Msg::Lost(src, why) => {
+                        newly_lost.extend(idx(src).map(|i| (i, why)));
+                        continue;
+                    }
+                };
+                let Some(i) = idx(src) else { continue };
+                last_seen[i] = Instant::now();
                 if self.paused.load(Ordering::Relaxed) {
                     continue;
                 }
-                let Some(i) = idx(src) else { continue };
                 let data = match &resamplers[i] {
                     Some(r) => r.resample(&data, false),
                     None => data,
                 };
                 self.levels.set(src, super::rms(&data).sqrt().min(1.0));
                 mixer.push(i, &data);
+            }
+            if let Some(i) = mic_i.filter(|&i| last_seen[i].elapsed() > MIC_STALL) {
+                newly_lost.push((i, format!("no audio for {} seconds", MIC_STALL.as_secs())));
+            }
+            for (i, why) in newly_lost {
+                if std::mem::replace(&mut lost[i], true) {
+                    continue;
+                }
+                let what = format!("{} stopped: {why}", self.opened[i].0.label());
+                log::warn!("{what}");
+                if lost.iter().all(|l| *l) {
+                    // Nothing left to record: end the recording, keeping everything so far.
+                    *self.ended.lock() = Some(what);
+                    self.stop.store(true, Ordering::SeqCst);
+                } else {
+                    self.notices.lock().push(what);
+                }
             }
 
             if self.stop.load(Ordering::Relaxed) {
@@ -560,6 +629,72 @@ mod tests {
         m.push(1, &vec![0.1; SR * 2]);
         let _ = m.take(100);
         assert!(m.queues[1].len() <= SR / 10);
+    }
+
+    fn mixer_thread(opened: Vec<(Source, u32)>, dir: &std::path::Path) -> (Sender<Msg>, MixerThread) {
+        let (tx, rx) = bounded(512);
+        let mixer = MixerThread {
+            cfg: RecorderConfig {
+                out_dir: dir.to_path_buf(),
+                mic_device: None,
+                capture_mic: true,
+                capture_system: true,
+                keep_source_tracks: false,
+            },
+            rx,
+            opened,
+            warnings: vec![],
+            stop: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            paused_total: Arc::new(Mutex::new(Duration::ZERO)),
+            levels: Arc::new(AudioLevels::default()),
+            live_tx: None,
+            started: Instant::now(),
+            ended: Arc::new(Mutex::new(None)),
+            notices: Arc::new(Mutex::new(vec![])),
+        };
+        (tx, mixer)
+    }
+
+    #[test]
+    fn lost_sources_warn_then_end_the_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mixer) = mixer_thread(vec![(Source::Mic, SR as u32), (Source::System, SR as u32)], dir.path());
+        let (ended, notices, stop) = (mixer.ended.clone(), mixer.notices.clone(), mixer.stop.clone());
+        let feeder = {
+            let tx = tx.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                // Keep the microphone alive so only explicit losses count.
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = tx.try_send(Msg::Audio(Source::Mic, vec![0.1; SR / 100]));
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let handle = std::thread::spawn(move || mixer.run());
+
+        tx.send(Msg::Lost(Source::System, "device disconnected".into())).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(*notices.lock(), ["System audio stopped: device disconnected"]);
+        assert!(ended.lock().is_none() && !stop.load(Ordering::Relaxed), "one source left: keep recording");
+
+        tx.send(Msg::Lost(Source::Mic, "device disconnected".into())).unwrap();
+        let info = handle.join().unwrap().expect("ends cleanly, keeping the audio");
+        assert_eq!(ended.lock().as_deref(), Some("Microphone stopped: device disconnected"));
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(info.mix_path.exists());
+        feeder.join().unwrap();
+    }
+
+    #[test]
+    fn silent_microphone_counts_as_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, mixer) = mixer_thread(vec![(Source::Mic, SR as u32)], dir.path());
+        let ended = mixer.ended.clone();
+        let handle = std::thread::spawn(move || mixer.run());
+        handle.join().unwrap().unwrap();
+        assert!(ended.lock().as_deref().unwrap().starts_with("Microphone stopped: no audio"));
     }
 
     #[test]

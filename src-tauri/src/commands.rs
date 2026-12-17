@@ -204,16 +204,27 @@ pub fn delete_meeting(state: State<AppState>, id: String) -> CmdResult<()> {
 
 #[tauri::command]
 pub fn update_segment(state: State<AppState>, segment_id: i64, text: String) -> CmdResult<()> {
+    ensure_editable(&state, &state.db.segment_meeting_id(segment_id).map_err(err)?)?;
     state.db.update_segment_text(segment_id, text.trim()).map_err(err)
+}
+
+/// The final pass replaces every segment: refuse edits that it would silently discard.
+fn ensure_editable(state: &AppState, meeting_id: &str) -> CmdResult<()> {
+    if state.transcript_locked(meeting_id) {
+        return Err("The transcript is being updated. Edit it once the high-accuracy pass has finished.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn rename_speaker(state: State<AppState>, meeting_id: String, from: String, to: String) -> CmdResult<usize> {
+    ensure_editable(&state, &meeting_id)?;
     state.db.rename_speaker(&meeting_id, &from, to.trim()).map_err(err)
 }
 
 #[tauri::command]
 pub fn set_segment_speaker(state: State<AppState>, segment_id: i64, speaker: String) -> CmdResult<()> {
+    ensure_editable(&state, &state.db.segment_meeting_id(segment_id).map_err(err)?)?;
     state.db.set_segment_speaker(segment_id, speaker.trim()).map_err(err)
 }
 

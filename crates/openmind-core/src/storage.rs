@@ -308,6 +308,10 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn segment_meeting_id(&self, segment_id: i64) -> Result<String> {
+        Ok(self.conn.lock().query_row("SELECT meeting_id FROM segments WHERE id = ?1", [segment_id], |r| r.get(0))?)
+    }
+
     pub fn update_segment_text(&self, segment_id: i64, text: &str) -> Result<()> {
         // Word timings no longer match edited text.
         self.conn

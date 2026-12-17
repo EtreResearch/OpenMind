@@ -90,6 +90,12 @@ impl AppState {
         self.recording.lock().is_some()
     }
 
+    /// Whether this meeting's transcript is about to be replaced (recording, stopping, or a final
+    /// pass queued or running), so edits made now would be lost.
+    pub fn transcript_locked(&self, meeting_id: &str) -> bool {
+        self.is_capturing(meeting_id) || self.queued.lock().contains(meeting_id)
+    }
+
     /// Whether this meeting's audio is still being written (recording, or stopping).
     pub fn is_capturing(&self, meeting_id: &str) -> bool {
         self.recording.lock().as_ref().is_some_and(|r| r.meeting_id == meeting_id)

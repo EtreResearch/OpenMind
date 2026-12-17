@@ -1270,3 +1270,10 @@ code.path {
 .progress.labeled > div {
   background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
+
+/* Transcript editing is locked while the high-accuracy pass is pending. */
+.speaker-chip:disabled,
+.seg-speaker:disabled {
+  cursor: default;
+  opacity: 0.7;
+}

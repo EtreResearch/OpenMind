@@ -305,6 +305,8 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
             activeIdx={activeIdx}
             onSeek={seekTo}
             onChanged={load}
+            // The final pass replaces every segment, so edits made before it finishes would be lost.
+            locked={processing || ctx.recordingId === m.id}
           />
         )}
         {tab === "notes" && (
@@ -385,13 +387,22 @@ function TranscriptTab(props: {
   activeIdx: number;
   onSeek: (t: number) => void;
   onChanged: () => void;
+  locked: boolean;
 }) {
-  const { ctx, meetingId, segments, speakers, activeIdx, onSeek, onChanged } = props;
+  const { ctx, meetingId, segments, speakers, activeIdx, onSeek, onChanged, locked } = props;
   const [renaming, setRenaming] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
   const [follow, setFollow] = useState(false);
+
+  // Close any open editor when the transcript becomes locked.
+  useEffect(() => {
+    if (locked) {
+      setEditing(null);
+      setRenaming(null);
+    }
+  }, [locked]);
 
   useEffect(() => {
     if (follow && activeIdx >= 0) document.getElementById(`seg-${segments[activeIdx].id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -402,7 +413,7 @@ function TranscriptTab(props: {
   const rename = async (from: string) => {
     const to = newName.trim();
     setRenaming(null);
-    if (!to || to === from) return;
+    if (!to || to === from || locked) return;
     try {
       await api.renameSpeaker(meetingId, from, to);
       onChanged();
@@ -413,10 +424,15 @@ function TranscriptTab(props: {
 
   const saveEdit = async (seg: Segment) => {
     setEditing(null);
-    if (editText.trim() === seg.text) return;
-    await api.updateSegment(seg.id, editText.trim());
-    onChanged();
+    if (editText.trim() === seg.text || locked) return;
+    try {
+      await api.updateSegment(seg.id, editText.trim());
+      onChanged();
+    } catch (e) {
+      ctx.toast(errorText(e), "error");
+    }
   };
+  const lockedTitle = "Editing is available once the high-accuracy pass has finished";
 
   return (
     <div className="transcript">
@@ -441,7 +457,8 @@ function TranscriptTab(props: {
                 key={s}
                 className="speaker-chip"
                 style={{ borderColor: speakerColor(s) }}
-                title="Rename speaker everywhere in this meeting"
+                title={locked ? lockedTitle : "Rename speaker everywhere in this meeting"}
+                disabled={locked}
                 onClick={() => {
                   setRenaming(s);
                   setNewName(s);
@@ -475,8 +492,13 @@ function TranscriptTab(props: {
                 <SpeakerSelect
                   value={s.speaker}
                   options={speakers}
+                  disabled={locked}
                   onChange={async (v) => {
-                    await api.setSegmentSpeaker(s.id, v);
+                    try {
+                      await api.setSegmentSpeaker(s.id, v);
+                    } catch (e) {
+                      ctx.toast(errorText(e), "error");
+                    }
                     onChanged();
                   }}
                 />
@@ -499,10 +521,11 @@ function TranscriptTab(props: {
               ) : (
                 <p
                   onDoubleClick={() => {
+                    if (locked) return;
                     setEditing(s.id);
                     setEditText(s.text);
                   }}
-                  title="Double-click to correct"
+                  title={locked ? lockedTitle : "Double-click to correct"}
                 >
                   {s.text}
                 </p>
@@ -515,7 +538,17 @@ function TranscriptTab(props: {
   );
 }
 
-function SpeakerSelect({ value, options, onChange }: { value: string; options: string[]; onChange: (v: string) => void }) {
+function SpeakerSelect({
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  options: string[];
+  disabled: boolean;
+  onChange: (v: string) => void;
+}) {
   const [custom, setCustom] = useState(false);
   if (custom) {
     return (
@@ -536,7 +569,8 @@ function SpeakerSelect({ value, options, onChange }: { value: string; options: s
       className="seg-speaker"
       style={{ color: speakerColor(value) }}
       value={value}
-      title="Change the speaker of this paragraph"
+      disabled={disabled}
+      title={disabled ? "Editing is available once the high-accuracy pass has finished" : "Change the speaker of this paragraph"}
       onChange={(e) => (e.target.value === "__new" ? setCustom(true) : onChange(e.target.value))}
     >
       {options.map((o) => (

@@ -23,6 +23,7 @@ pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut reminded: HashSet<(String, i64)> = HashSet::new();
+        let mut auto_started: HashSet<(String, i64)> = HashSet::new();
         let mut last_calendar_fetch = Utc::now() - Duration::hours(1);
         let mut fetched_urls: Vec<String> = Vec::new();
         let mut tick: u64 = 0;
@@ -74,22 +75,30 @@ pub fn spawn(app: AppHandle) {
                 }
             }
 
-            // 3. Reminders / auto-start (every 30 s).
+            // 3. Reminders and auto-start (every 30 s). The reminder comes `lead` minutes early;
+            // auto-start waits for the meeting itself, so nothing is recorded before it begins.
             if tick % 3 == 0 {
                 let now = Utc::now();
                 let lead = Duration::minutes(settings.detection.remind_minutes_before.max(0));
-                let due: Vec<CalendarEvent> = state
-                    .upcoming
-                    .read()
-                    .iter()
-                    .filter(|e| e.start - lead <= now && now < e.start + Duration::minutes(5))
-                    .filter(|e| !reminded.contains(&(e.uid.clone(), e.start.timestamp())))
-                    .cloned()
-                    .collect();
-                for e in due {
-                    reminded.insert((e.uid.clone(), e.start.timestamp()));
-                    let _ = app.emit("calendar-reminder", &e);
-                    if settings.detection.auto_start_calendar && !state.is_recording() {
+                let auto_start = settings.detection.auto_start_calendar;
+                let events: Vec<CalendarEvent> = state.upcoming.read().clone();
+                for e in events {
+                    let key = (e.uid.clone(), e.start.timestamp());
+                    let live = now < e.start + Duration::minutes(5);
+                    let begun = e.start <= now;
+                    if live && e.start - lead <= now && reminded.insert(key.clone()) {
+                        let _ = app.emit("calendar-reminder", &e);
+                        // When the meeting has already begun, the start below says it all.
+                        if !(auto_start && begun) {
+                            let body = if auto_start {
+                                "OpenMind will start recording when it begins."
+                            } else {
+                                "Open OpenMind to record this meeting."
+                            };
+                            notify(&app, &format!("Starting soon: {}", e.title), body);
+                        }
+                    }
+                    if auto_start && live && begun && auto_started.insert(key) && !state.is_recording() {
                         let (app_c, title) = (app.clone(), e.title.clone());
                         std::thread::spawn(move || match crate::recording::start(&app_c, Some(title)) {
                             Ok(m) => {
@@ -98,8 +107,6 @@ pub fn spawn(app: AppHandle) {
                             }
                             Err(err) => notify(&app_c, "Could not start recording", &format!("{err:#}")),
                         });
-                    } else {
-                        notify(&app, &format!("Starting soon: {}", e.title), "Open OpenMind to record this meeting.");
                     }
                 }
             }

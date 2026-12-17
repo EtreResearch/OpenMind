@@ -31,6 +31,8 @@ pub struct AppState {
     /// cannot interleave: no two recordings replace each other, and an old stop's
     /// `recording-state` event cannot land after a newer start's.
     pub starting: Mutex<()>,
+    /// The meeting whose recording `recording::stop` is shutting down (WAV still being finalized).
+    pub stopping: Mutex<Option<String>>,
     /// Serialises final passes: they are CPU-heavy.
     pub processing: Mutex<()>,
     /// Meetings waiting for or running a final pass.
@@ -49,6 +51,7 @@ impl AppState {
             engines: Mutex::new(HashMap::new()),
             recording: Mutex::new(None),
             starting: Mutex::new(()),
+            stopping: Mutex::new(None),
             processing: Mutex::new(()),
             queued: Mutex::new(HashSet::new()),
             upcoming: RwLock::new(vec![]),
@@ -85,5 +88,11 @@ impl AppState {
 
     pub fn is_recording(&self) -> bool {
         self.recording.lock().is_some()
+    }
+
+    /// Whether this meeting's audio is still being written (recording, or stopping).
+    pub fn is_capturing(&self, meeting_id: &str) -> bool {
+        self.recording.lock().as_ref().is_some_and(|r| r.meeting_id == meeting_id)
+            || self.stopping.lock().as_deref() == Some(meeting_id)
     }
 }

@@ -121,10 +121,18 @@ pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
             while running.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(100));
                 let st = app_c.state::<AppState>();
-                let (elapsed, paused) = match st.recording.lock().as_ref() {
-                    Some(r) => (r.recorder.elapsed(), r.recorder.is_paused()),
+                let (elapsed, paused, failure) = match st.recording.lock().as_ref() {
+                    Some(r) => (r.recorder.elapsed(), r.recorder.is_paused(), r.recorder.failure()),
                     None => break,
                 };
+                if failure.is_some() {
+                    // Audio is no longer being saved (e.g. the disk is full): stop now, keeping what
+                    // was recorded, rather than appear to record while losing the meeting.
+                    if let Err(e) = stop(&app_c) {
+                        let _ = app_c.emit("app-error", format!("{e:#}"));
+                    }
+                    break;
+                }
                 let (mic, system) = levels.get();
                 let _ = app_c.emit("levels", LevelsPayload { mic, system, elapsed, paused });
             }
@@ -163,14 +171,27 @@ pub fn stop(app: &AppHandle) -> Result<Meeting> {
     let active = state.recording.lock().take().ok_or_else(|| anyhow!("not recording"))?;
     active.running.store(false, Ordering::Relaxed);
     let id = active.meeting_id.clone();
+    *state.stopping.lock() = Some(id.clone());
     let info = active.recorder.stop();
     // The recorder closed the audio channel, so the live thread drains and exits.
     let _ = active.live.join();
+    *state.stopping.lock() = None;
     crate::tray::refresh(app);
     let _ = app.emit("recording-state", false);
     drop(stopping);
 
-    let info = info?;
+    let info = match info {
+        Ok(info) => info,
+        Err(e) => {
+            // The live transcript and the audio written so far are kept; the user can retry the
+            // high-accuracy pass from the meeting page.
+            let msg = format!("Recording stopped early: {e:#}");
+            log::error!("{msg}");
+            state.db.set_status(&id, MeetingStatus::Error, Some(&msg))?;
+            let _ = app.emit("meeting-updated", &id);
+            bail!(msg);
+        }
+    };
     for w in &info.warnings {
         log::warn!("{w}");
     }

@@ -139,6 +139,8 @@ pub struct Recorder {
     paused_at: Option<Instant>,
     /// Sources that failed to open, e.g. "System audio unavailable: …". Known at start.
     pub start_warnings: Vec<String>,
+    /// Set when the mixer thread stops on an error (e.g. the disk is full) before `stop`.
+    failure: Arc<Mutex<Option<String>>>,
 }
 
 impl Recorder {
@@ -216,7 +218,17 @@ impl Recorder {
             live_tx,
             started,
         };
-        let mixer_thread = std::thread::Builder::new().name("openmind-mixer".into()).spawn(move || mixer.run())?;
+        let failure = Arc::new(Mutex::new(None));
+        let (failure_c, stop_c) = (failure.clone(), stop.clone());
+        let mixer_thread = std::thread::Builder::new().name("openmind-mixer".into()).spawn(move || {
+            let result = mixer.run();
+            if let Err(e) = &result {
+                // Nothing is being saved any more: close the devices and let the owner know.
+                *failure_c.lock() = Some(format!("{e:#}"));
+                stop_c.store(true, Ordering::SeqCst);
+            }
+            result
+        })?;
 
         Ok(Self {
             stop,
@@ -228,6 +240,7 @@ impl Recorder {
             paused_total,
             paused_at: None,
             start_warnings,
+            failure,
         })
     }
 
@@ -243,6 +256,12 @@ impl Recorder {
                 *self.paused_total.lock() += t.elapsed();
             }
         }
+    }
+
+    /// Why recording stopped by itself, if it did. Poll this while recording and call `stop`
+    /// (which returns the same error) when it is set.
+    pub fn failure(&self) -> Option<String> {
+        self.failure.lock().clone()
     }
 
     pub fn is_paused(&self) -> bool {

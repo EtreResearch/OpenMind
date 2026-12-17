@@ -145,6 +145,9 @@ pub async fn import_audio(app: AppHandle, path: String) -> CmdResult<Meeting> {
 
 #[tauri::command]
 pub fn retranscribe(app: AppHandle, state: State<AppState>, meeting_id: String) -> CmdResult<()> {
+    if state.is_capturing(&meeting_id) {
+        return Err("This meeting is still being recorded. Stop the recording first.".into());
+    }
     state.db.set_status(&meeting_id, openmind_core::MeetingStatus::Processing, None).map_err(err)?;
     recording::queue_final_pass(&app, meeting_id.clone());
     let _ = app.emit("meeting-updated", meeting_id);

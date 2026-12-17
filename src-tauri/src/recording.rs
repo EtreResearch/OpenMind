@@ -1,0 +1,337 @@
+//! Recording lifecycle: start → live transcript → stop → final pass → (auto) summary.
+
+use anyhow::{anyhow, bail, Result};
+use openmind_core::audio::{wav, Recorder, RecorderConfig};
+use openmind_core::llm::{self, LlmClient};
+use openmind_core::pipeline::final_pass::{self, FinalPassConfig, Stage};
+use openmind_core::pipeline::live::{self, LiveEvent};
+use openmind_core::storage::Meeting;
+use openmind_core::stt::TranscribeOptions;
+use openmind_core::{models, MeetingStatus, Segment};
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::state::{ActiveRecording, AppState};
+
+#[derive(Clone, Serialize)]
+struct LivePayload {
+    meeting_id: String,
+    #[serde(flatten)]
+    event: LiveEvent,
+}
+
+#[derive(Clone, Serialize)]
+pub struct LevelsPayload {
+    pub mic: f32,
+    pub system: f32,
+    pub elapsed: f32,
+    pub paused: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ProcessingPayload {
+    pub meeting_id: String,
+    pub stage: Stage,
+    pub progress: f32,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TokenPayload {
+    pub meeting_id: Option<String>,
+    pub token: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ErrorPayload {
+    pub meeting_id: Option<String>,
+    pub message: String,
+}
+
+pub fn transcribe_options(s: &openmind_core::settings::Settings, high_accuracy: bool) -> TranscribeOptions {
+    TranscribeOptions {
+        language: (s.language != "auto").then(|| s.language.clone()),
+        vocabulary: s.vocabulary.clone(),
+        high_accuracy,
+    }
+}
+
+fn default_title() -> String {
+    format!("Meeting {}", chrono::Local::now().format("%b %-d, %-I:%M %p"))
+}
+
+/// Start recording. Blocking (loads the live model): call from a worker thread.
+pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
+    let state = app.state::<AppState>();
+    if state.is_recording() {
+        bail!("already recording");
+    }
+    let settings = state.settings();
+    for id in models::required_ids() {
+        if !models::is_installed(&state.paths, id) {
+            bail!("The voice-activity model is missing. Open Settings → Models to download it.");
+        }
+    }
+    let engine = state.engine(&settings.live_model)?;
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = state.paths.meeting_dir(&id);
+    let title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(default_title);
+
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let recorder = Recorder::start(
+        RecorderConfig {
+            out_dir: dir.clone(),
+            mic_device: settings.mic_device.clone(),
+            capture_mic: true,
+            capture_system: settings.capture_system_audio,
+            keep_source_tracks: settings.keep_source_tracks,
+        },
+        Some(tx),
+    )?;
+    let meeting = state.db.create_meeting(
+        &id,
+        &title,
+        Some(&dir.join("mix.wav").to_string_lossy()),
+        Some(&settings.live_model),
+    )?;
+
+    let app_c = app.clone();
+    let mid = id.clone();
+    let live = live::spawn(&state.paths, engine, transcribe_options(&settings, false), rx, move |event| {
+        if let LiveEvent::Final { segment } = &event {
+            // Persist immediately so a crash never loses the live transcript.
+            if let Err(e) = app_c.state::<AppState>().db.append_segment(&mid, segment) {
+                log::error!("saving live segment failed: {e:#}");
+            }
+        }
+        let _ = app_c.emit("live", LivePayload { meeting_id: mid.clone(), event });
+    })?;
+
+    let levels = recorder.levels.clone();
+    let running = Arc::new(AtomicBool::new(true));
+    {
+        let (app_c, levels, running) = (app.clone(), levels.clone(), running.clone());
+        std::thread::spawn(move || {
+            while running.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+                let st = app_c.state::<AppState>();
+                let (elapsed, paused) = match st.recording.lock().as_ref() {
+                    Some(r) => (r.recorder.elapsed(), r.recorder.is_paused()),
+                    None => break,
+                };
+                let (mic, system) = levels.get();
+                let _ = app_c.emit("levels", LevelsPayload { mic, system, elapsed, paused });
+            }
+        });
+    }
+
+    // Tell the user now, not after the meeting, if e.g. system audio could not be captured.
+    for w in &recorder.start_warnings {
+        log::warn!("{w}");
+        let _ = app.emit("recording-warning", w);
+    }
+    *state.recording.lock() = Some(ActiveRecording { meeting_id: id.clone(), recorder, live, running });
+    crate::tray::refresh(app);
+    let _ = app.emit("recording-state", true);
+    Ok(meeting)
+}
+
+pub fn set_paused(app: &AppHandle, paused: bool) -> Result<()> {
+    let state = app.state::<AppState>();
+    let mut guard = state.recording.lock();
+    let rec = guard.as_mut().ok_or_else(|| anyhow!("not recording"))?;
+    if paused {
+        rec.recorder.pause();
+    } else {
+        rec.recorder.resume();
+    }
+    Ok(())
+}
+
+/// Stop recording and queue the final pass. Blocking.
+pub fn stop(app: &AppHandle) -> Result<Meeting> {
+    let state = app.state::<AppState>();
+    let active = state.recording.lock().take().ok_or_else(|| anyhow!("not recording"))?;
+    active.running.store(false, Ordering::Relaxed);
+    let id = active.meeting_id.clone();
+    let info = active.recorder.stop();
+    // The recorder closed the audio channel, so the live thread drains and exits.
+    let _ = active.live.join();
+    crate::tray::refresh(app);
+    let _ = app.emit("recording-state", false);
+
+    let info = info?;
+    for w in &info.warnings {
+        log::warn!("{w}");
+    }
+    state.db.set_duration(&id, info.duration_sec)?;
+    state.db.set_transcript_info(&id, "live", &state.settings().live_model, None)?;
+    state.db.set_status(&id, MeetingStatus::Processing, None)?;
+    queue_final_pass(app, id.clone());
+    Ok(state.db.meeting(&id)?)
+}
+
+/// Run the high-accuracy pass in the background (one at a time).
+pub fn queue_final_pass(app: &AppHandle, meeting_id: String) {
+    let state = app.state::<AppState>();
+    if !state.queued.lock().insert(meeting_id.clone()) {
+        return; // already queued
+    }
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("openmind-final".into())
+        .spawn(move || {
+            let state = app.state::<AppState>();
+            let result = {
+                let _guard = state.processing.lock();
+                run_final_pass(&app, &meeting_id)
+            };
+            state.queued.lock().remove(&meeting_id);
+            match result {
+                Ok(()) => {
+                    let s = state.settings();
+                    if s.llm.enabled && s.llm.auto_summarize {
+                        let app = app.clone();
+                        let id = meeting_id.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = summarize(&app, &id).await {
+                                log::info!("auto-summary skipped: {e:#}");
+                                let _ = app.emit(
+                                    "summary-error",
+                                    ErrorPayload { meeting_id: Some(id), message: format!("{e:#}") },
+                                );
+                            }
+                        });
+                    }
+                }
+                Err(e) => {
+                    log::error!("final pass failed for {meeting_id}: {e:#}");
+                    // Keep the live transcript if there is one.
+                    let has_live = state.db.segments(&meeting_id).map(|s| !s.is_empty()).unwrap_or(false);
+                    let status = if has_live { MeetingStatus::Ready } else { MeetingStatus::Error };
+                    let _ = state.db.set_status(&meeting_id, status, Some(&format!("{e:#}")));
+                }
+            }
+            let _ = app.emit("meeting-updated", meeting_id);
+        })
+        .expect("spawn final pass thread");
+}
+
+fn run_final_pass(app: &AppHandle, meeting_id: &str) -> Result<()> {
+    let state = app.state::<AppState>();
+    let meeting = state.db.meeting(meeting_id)?;
+    let audio = meeting.audio_path.as_deref().ok_or_else(|| anyhow!("meeting has no audio"))?;
+    let audio = std::path::Path::new(audio);
+    if !audio.exists() {
+        bail!("audio file is missing: {}", audio.display());
+    }
+    let _ = wav::repair(audio);
+    let s = state.settings();
+    let model = s.final_model.clone();
+    let engine = state.engine(&model)?;
+    let cfg = FinalPassConfig {
+        diarize: s.diarization,
+        num_speakers: s.num_speakers,
+        diarization_threshold: s.diarization_threshold,
+        threads: s.threads(),
+        label_mic_as_you: s.label_mic_as_you,
+        opts: transcribe_options(&s, true),
+    };
+    let mut last = std::time::Instant::now();
+    let result = final_pass::run(&state.paths, audio, engine, &cfg, |stage, progress| {
+        if last.elapsed() > Duration::from_millis(200) || progress >= 1.0 {
+            last = std::time::Instant::now();
+            let _ = app.emit("processing", ProcessingPayload { meeting_id: meeting_id.to_string(), stage, progress });
+        }
+    })?;
+    if result.segments.is_empty() && !state.db.segments(meeting_id)?.is_empty() {
+        bail!("the final pass found no speech; keeping the live transcript");
+    }
+    state.db.replace_segments(meeting_id, &result.segments)?;
+    state.db.set_duration(meeting_id, result.duration_sec)?;
+    state.db.set_transcript_info(meeting_id, "final", &model, result.language.as_deref())?;
+    state.db.set_status(meeting_id, MeetingStatus::Ready, None)?;
+    Ok(())
+}
+
+/// Generate (or regenerate) the meeting summary, streaming tokens to the UI.
+pub async fn summarize(app: &AppHandle, meeting_id: &str) -> Result<String> {
+    let state = app.state::<AppState>();
+    let s = state.settings();
+    let meeting = state.db.meeting(meeting_id)?;
+    let segments: Vec<Segment> = state.db.segments(meeting_id)?.into_iter().map(|s| s.segment).collect();
+    let client = LlmClient::new(s.llm.clone())?;
+    let _ = app.emit("summary-start", meeting_id);
+    let mid = meeting_id.to_string();
+    let app_t = app.clone();
+    let app_s = app.clone();
+    let mid_s = mid.clone();
+    let md = llm::summarize(
+        &client,
+        &meeting.title,
+        &meeting.notes,
+        &segments,
+        move |t| {
+            let _ = app_t.emit("summary-token", TokenPayload { meeting_id: Some(mid.clone()), token: t.to_string() });
+        },
+        move |i, n| {
+            let _ = app_s.emit("summary-stage", serde_json::json!({ "meeting_id": mid_s, "part": i, "parts": n }));
+        },
+    )
+    .await?;
+    state.db.save_summary(meeting_id, &md, &s.llm.model)?;
+    let _ = app.emit("meeting-updated", meeting_id.to_string());
+    Ok(md)
+}
+
+/// Resume work interrupted by a crash or quit: repair audio and re-run the final pass.
+pub fn recover(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Ok(list) = state.db.interrupted_meetings() else { return };
+    for m in list {
+        let audio_ok = m.audio_path.as_deref().map(std::path::Path::new).is_some_and(|p| p.exists());
+        if !audio_ok {
+            let _ = state.db.set_status(
+                &m.id,
+                MeetingStatus::Error,
+                Some("recording was interrupted and no audio was saved"),
+            );
+            continue;
+        }
+        if m.status == MeetingStatus::Recording {
+            if let Some(p) = m.audio_path.as_deref() {
+                let _ = wav::repair(std::path::Path::new(p));
+                if let Ok(samples) = wav::read_16k_mono(std::path::Path::new(p)) {
+                    let _ = state.db.set_duration(&m.id, samples.len() as f32 / 16_000.0);
+                }
+            }
+            let _ = state.db.set_status(&m.id, MeetingStatus::Processing, None);
+        }
+        log::info!("recovering meeting {}", m.id);
+        queue_final_pass(app, m.id);
+    }
+}
+
+/// Transcribe an existing audio/video file as a new meeting.
+pub fn import_file(app: &AppHandle, path: &std::path::Path) -> Result<Meeting> {
+    let state = app.state::<AppState>();
+    let samples = openmind_core::audio::import::decode_file(path)?;
+    if samples.is_empty() {
+        bail!("no audio found in {}", path.display());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = state.paths.meeting_dir(&id);
+    std::fs::create_dir_all(&dir)?;
+    let mix = dir.join("mix.wav");
+    wav::write_16k_mono(&mix, &samples)?;
+    let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(default_title);
+    state.db.create_meeting(&id, &title, Some(&mix.to_string_lossy()), None)?;
+    state.db.set_duration(&id, samples.len() as f32 / 16_000.0)?;
+    state.db.set_status(&id, MeetingStatus::Processing, None)?;
+    queue_final_pass(app, id.clone());
+    let _ = app.emit("meeting-updated", id.clone());
+    Ok(state.db.meeting(&id)?)
+}

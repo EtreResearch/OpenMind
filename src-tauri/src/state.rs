@@ -1,0 +1,83 @@
+use anyhow::Result;
+use openmind_core::audio::Recorder;
+use openmind_core::detect::CalendarEvent;
+use openmind_core::paths::Paths;
+use openmind_core::settings::Settings;
+use openmind_core::storage::Db;
+use openmind_core::stt::{self, SpeechEngine};
+use openmind_core::Segment;
+use parking_lot::{Mutex, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+pub struct ActiveRecording {
+    pub meeting_id: String,
+    pub recorder: Recorder,
+    pub live: JoinHandle<Vec<Segment>>,
+    /// Cleared when recording stops; ends the level-meter thread.
+    pub running: Arc<AtomicBool>,
+}
+
+pub struct AppState {
+    pub paths: Paths,
+    pub db: Db,
+    pub settings: RwLock<Settings>,
+    engines: Mutex<HashMap<String, Arc<dyn SpeechEngine>>>,
+    pub recording: Mutex<Option<ActiveRecording>>,
+    /// Serialises final passes: they are CPU-heavy.
+    pub processing: Mutex<()>,
+    /// Meetings waiting for or running a final pass.
+    pub queued: Mutex<HashSet<String>>,
+    pub upcoming: RwLock<Vec<CalendarEvent>>,
+}
+
+impl AppState {
+    pub fn new(paths: Paths) -> Result<Self> {
+        let db = Db::open(&paths.db_path())?;
+        let settings = Settings::load(&paths.settings_path());
+        Ok(Self {
+            paths,
+            db,
+            settings: RwLock::new(settings),
+            engines: Mutex::new(HashMap::new()),
+            recording: Mutex::new(None),
+            processing: Mutex::new(()),
+            queued: Mutex::new(HashSet::new()),
+            upcoming: RwLock::new(vec![]),
+        })
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().clone()
+    }
+
+    /// Load (or reuse) a speech engine. Blocking: call from a worker thread.
+    pub fn engine(&self, model_id: &str) -> Result<Arc<dyn SpeechEngine>> {
+        if let Some(e) = self.engines.lock().get(model_id) {
+            return Ok(e.clone());
+        }
+        let threads = self.settings.read().threads();
+        let engine = stt::load(&self.paths, model_id, threads)?;
+        let mut cache = self.engines.lock();
+        // Keep memory bounded: at most the live and the final model stay loaded.
+        if cache.len() >= 2 {
+            let (live, fin) = {
+                let s = self.settings.read();
+                (s.live_model.clone(), s.final_model.clone())
+            };
+            cache.retain(|k, _| *k == live || *k == fin);
+        }
+        cache.insert(model_id.to_string(), engine.clone());
+        Ok(engine)
+    }
+
+    pub fn drop_engine(&self, model_id: &str) {
+        self.engines.lock().remove(model_id);
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.lock().is_some()
+    }
+}

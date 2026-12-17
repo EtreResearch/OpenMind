@@ -5,3 +5,7 @@ node_modules/
 *.log
 /openmind-recording
 src-tauri/gen/schemas
+src-tauri/native/
+src-tauri/tauri.native.conf.json
+.ci-data/
+__pycache__/

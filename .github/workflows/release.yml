@@ -1,0 +1,121 @@
+name: Release
+
+# Builds the installers:
+#   macOS Apple Silicon (.dmg), macOS Intel (.dmg), Windows x64 (.exe setup and .msi).
+# Pushing a tag such as v0.1.0 publishes them as a draft GitHub release. Pull requests and
+# manual runs upload them as workflow artifacts.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "src-tauri/**"
+      - "scripts/stage-native-libs.mjs"
+      - "crates/openmind-core/Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple Silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - name: macOS (Intel)
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - name: Windows (x64)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - run: npm ci
+
+      # sherpa-onnx is linked as a shared library. Build it first so its libraries exist in
+      # target/<triple>/release, then tell Tauri to bundle them (see the script for details).
+      - name: Stage native libraries
+        run: |
+          cargo build --release -p sherpa-onnx-sys --target ${{ matrix.target }}
+          node scripts/stage-native-libs.mjs --target ${{ matrix.target }}
+
+      - name: Build app
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.native.conf.json
+
+      - name: Check the macOS bundle loads its libraries
+        if: runner.os == 'macOS'
+        run: |
+          app="target/${{ matrix.target }}/release/bundle/macos/OpenMind.app"
+          bin="$app/Contents/MacOS/$(ls "$app/Contents/MacOS" | head -1)"
+          ls -la "$app/Contents/Frameworks"
+          otool -L "$bin" | grep -E "sherpa|onnxruntime"
+          otool -l "$bin" | grep -A2 LC_RPATH
+          # Every @rpath library the app needs must be in Contents/Frameworks.
+          for lib in $(otool -L "$bin" | awk '/@rpath/ {print $1}' | sed 's|@rpath/||'); do
+            test -f "$app/Contents/Frameworks/$lib" || { echo "missing $lib"; exit 1; }
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+
+      - name: Collect installers
+        shell: bash
+        run: |
+          mkdir -p dist-installers
+          b="target/${{ matrix.target }}/release/bundle"
+          case "${{ matrix.target }}" in
+            aarch64-apple-darwin) for f in "$b"/dmg/*.dmg; do cp "$f" "dist-installers/OpenMind_${GITHUB_REF_NAME//\//-}_macOS_AppleSilicon.dmg"; done ;;
+            x86_64-apple-darwin)  for f in "$b"/dmg/*.dmg; do cp "$f" "dist-installers/OpenMind_${GITHUB_REF_NAME//\//-}_macOS_Intel.dmg"; done ;;
+            *) cp "$b"/nsis/*.exe "$b"/msi/*.msi dist-installers/ ;;
+          esac
+          ls -la dist-installers
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMind-${{ matrix.target }}
+          path: dist-installers/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: installers/*

@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    env:
+      OPENMIND_DATA_DIR: ${{ github.workspace }}/.ci-data
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev cmake clang
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
+      - name: Frontend (type-check and build)
+        run: |
+          npm ci
+          npm run build
+
+      - name: Core tests
+        run: cargo test -p openmind-core
+
+      - name: Build desktop app (debug)
+        run: cargo build -p openmind
+
+      # Loads sherpa-onnx (Parakeet, Silero VAD, diarization) and whisper.cpp in one process, which
+      # is what broke with static ONNX Runtime. Uses a short generated tone: this checks that the
+      # native libraries load and run, not accuracy (see docs/ACCURACY.md for that).
+      - name: Cache speech models
+        uses: actions/cache@v4
+        with:
+          path: .ci-data/models
+          key: models-v1-parakeet-v2-whisper-base-diarization
+
+      - name: Smoke test (download models, transcribe)
+        shell: bash
+        run: |
+          python3 -c "
+          import math, struct, wave
+          w = wave.open('tone.wav', 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+          w.writeframes(b''.join(struct.pack('<h', int(8000 * math.sin(2 * math.pi * 220 * i / 16000))) for i in range(16000 * 3)))
+          "
+          cli="cargo run -p openmind-core --bin openmind-cli --"
+          $cli download silero-vad
+          $cli download parakeet-tdt-0.6b-v2
+          $cli download whisper-base-en
+          $cli download pyannote-segmentation-3.0
+          $cli download wespeaker-resnet34
+          $cli transcribe tone.wav --model parakeet-tdt-0.6b-v2
+          $cli transcribe tone.wav --model whisper-base-en --no-diarize

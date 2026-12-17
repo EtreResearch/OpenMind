@@ -13,8 +13,8 @@
 
 OpenMind records your meetings (your microphone **and** the other participants through system
 audio), shows a live transcript while you talk, then re-transcribes the whole recording with a
-high-accuracy model, labels who said what, and writes a summary with action items. Audio,
-transcripts and summaries are stored locally. Nothing is uploaded.
+high-accuracy model, labels who said what, and writes a summary with action items. Transcripts
+and summaries are stored locally. Nothing is uploaded.
 
 ## Features
 
@@ -38,6 +38,10 @@ transcripts and summaries are stored locally. Nothing is uploaded.
 - **Crash-safe.** Live segments are saved as they arrive and the WAV is flushed every few seconds;
   an interrupted recording is repaired and processed on the next launch.
 - **Import files.** Transcribe existing recordings (WAV, MP3, M4A, FLAC, OGG, MP4, MOV…).
+- **No audio pile-up.** By default a meeting's audio is deleted as soon as its high-accuracy
+  transcript is ready (it is needed until then). Turn on **Settings → Audio → Keep audio
+  recordings** to keep it for playback and re-transcription; **Delete saved audio** frees the
+  space used by older meetings.
 
 ## Download
 
@@ -105,7 +109,7 @@ Long meetings are summarised in parts and then combined, so small models work to
 
 ## Privacy
 
-- Audio, transcripts, notes and summaries stay in your data folder (shown in **Settings → Storage**):
+- Transcripts, notes, summaries and any audio you keep stay in your data folder (shown in **Settings → Storage**):
   `~/Library/Application Support/io.github.etreresearch.openmind` on macOS,
   `%LOCALAPPDATA%\io.github.etreresearch.openmind` on Windows.
 - Network access is used only to download models from GitHub / Hugging Face, to fetch calendar

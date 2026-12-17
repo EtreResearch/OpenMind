@@ -115,6 +115,7 @@ export interface Settings {
   diarization_threshold: number;
   mic_device: string | null;
   capture_system_audio: boolean;
+  keep_audio: boolean;
   keep_source_tracks: boolean;
   label_mic_as_you: boolean;
   num_threads: number;
@@ -149,6 +150,9 @@ export interface CalendarEvent {
 
 export type ExportFormat = "md" | "txt" | "srt" | "vtt" | "json" | "docx";
 
+/** Audio kept for finished meetings. */
+export type AudioUsage = { meetings: number; bytes: number };
+
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   getSettings: () => invoke<Settings>("get_settings"),
@@ -172,6 +176,8 @@ export const api = {
   renameMeeting: (id: string, title: string) => invoke<void>("rename_meeting", { id, title }),
   setMeetingNotes: (id: string, notes: string) => invoke<void>("set_meeting_notes", { id, notes }),
   deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  savedAudioUsage: () => invoke<AudioUsage>("saved_audio_usage"),
+  deleteSavedAudio: () => invoke<AudioUsage>("delete_saved_audio"),
   updateSegment: (segmentId: number, text: string) => invoke<void>("update_segment", { segmentId, text }),
   renameSpeaker: (meetingId: string, from: string, to: string) =>
     invoke<number>("rename_speaker", { meetingId, from, to }),

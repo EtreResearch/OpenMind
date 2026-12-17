@@ -245,6 +245,22 @@ impl Db {
         Ok(())
     }
 
+    /// The meeting's audio was deleted: forget its path.
+    pub fn clear_audio_path(&self, id: &str) -> Result<()> {
+        self.conn.lock().execute("UPDATE meetings SET audio_path = NULL WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Finished meetings that still have audio on disk (candidates for freeing space).
+    pub fn ready_meetings_with_audio(&self) -> Result<Vec<Meeting>> {
+        let c = self.conn.lock();
+        let mut st = c.prepare(&format!(
+            "SELECT {MEETING_COLS} FROM meetings m WHERE m.status = 'ready' AND m.audio_path IS NOT NULL"
+        ))?;
+        let rows = st.query_map([], meeting_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn delete_meeting(&self, id: &str) -> Result<()> {
         self.conn.lock().execute("DELETE FROM meetings WHERE id = ?1", [id])?;
         Ok(())
@@ -541,6 +557,24 @@ mod tests {
         db.delete_meeting("m1").unwrap();
         assert!(db.segments("m1").unwrap().is_empty());
         assert!(db.search("engineers", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_finished_meetings_offer_their_audio_for_deletion() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_meeting("done", "Done", Some("/x/done/mix.wav"), None).unwrap();
+        db.set_status("done", MeetingStatus::Ready, None).unwrap();
+        db.create_meeting("busy", "Busy", Some("/x/busy/mix.wav"), None).unwrap();
+        db.set_status("busy", MeetingStatus::Processing, None).unwrap();
+        db.create_meeting("failed", "Failed", Some("/x/failed/mix.wav"), None).unwrap();
+        db.set_status("failed", MeetingStatus::Error, Some("boom")).unwrap();
+
+        let ids: Vec<String> = db.ready_meetings_with_audio().unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["done"]); // processing and failed meetings still need their audio
+
+        db.clear_audio_path("done").unwrap();
+        assert!(db.meeting("done").unwrap().audio_path.is_none());
+        assert!(db.ready_meetings_with_audio().unwrap().is_empty());
     }
 
     #[test]

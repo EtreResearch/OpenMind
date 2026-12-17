@@ -21,7 +21,10 @@ pub struct Settings {
     pub mic_device: Option<String>,
     /// Capture system audio (other meeting participants).
     pub capture_system_audio: bool,
-    /// Keep separate mic/system WAV tracks in addition to the mix.
+    /// Keep each meeting's audio after its high-accuracy transcript is saved. When off, the
+    /// recording is deleted once the final pass succeeds (it is still needed until then).
+    pub keep_audio: bool,
+    /// Keep separate mic/system WAV tracks in addition to the mix (only with `keep_audio`).
     pub keep_source_tracks: bool,
     /// Label speech that is clearly from the microphone as "You".
     pub label_mic_as_you: bool,
@@ -47,6 +50,7 @@ impl Default for Settings {
             diarization_threshold: 0.7,
             mic_device: None,
             capture_system_audio: true,
+            keep_audio: false,
             keep_source_tracks: false,
             label_mic_as_you: true,
             num_threads: 0,

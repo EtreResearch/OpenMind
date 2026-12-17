@@ -222,7 +222,10 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
               </div>
             )}
           </div>
-          <button className="btn icon-only" title="Transcribe again with the high-accuracy model" onClick={retranscribe} disabled={processing || !m.audio_path || ctx.recordingId === m.id}>
+          <button
+            className="btn icon-only"
+            title={m.audio_path ? "Transcribe again with the high-accuracy model" : "The audio of this meeting was not kept, so it can't be transcribed again"}
+            onClick={retranscribe} disabled={processing || !m.audio_path || ctx.recordingId === m.id}>
             <Icon name="refresh" />
           </button>
           {m.audio_path && (

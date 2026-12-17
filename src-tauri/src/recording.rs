@@ -90,7 +90,7 @@ pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
             mic_device: settings.mic_device.clone(),
             capture_mic: true,
             capture_system: settings.capture_system_audio,
-            keep_source_tracks: settings.keep_source_tracks,
+            keep_source_tracks: settings.keep_audio && settings.keep_source_tracks,
         },
         Some(tx),
     )?;
@@ -289,7 +289,32 @@ fn run_final_pass(app: &AppHandle, meeting_id: &str) -> Result<()> {
     state.db.set_duration(meeting_id, result.duration_sec)?;
     state.db.set_transcript_info(meeting_id, "final", &model, result.language.as_deref())?;
     state.db.set_status(meeting_id, MeetingStatus::Ready, None)?;
+    // The transcript is final: unless the user keeps recordings, the audio has done its job.
+    if !state.settings().keep_audio {
+        match delete_audio(&state, meeting_id) {
+            Ok(bytes) => log::info!("deleted audio of {meeting_id} ({bytes} bytes)"),
+            Err(e) => log::warn!("could not delete audio of {meeting_id}: {e:#}"),
+        }
+    }
     Ok(())
+}
+
+/// Delete a meeting's audio folder (mix.wav, optional mic/system tracks, energy envelope) and
+/// forget its path. Returns the bytes freed. The transcript, notes and summary are kept.
+pub fn delete_audio(state: &AppState, meeting_id: &str) -> Result<u64> {
+    let dir = state.paths.meeting_dir(meeting_id);
+    let bytes = dir_size(&dir);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    state.db.clear_audio_path(meeting_id)?;
+    Ok(bytes)
+}
+
+pub fn dir_size(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|it| it.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
+        .unwrap_or(0)
 }
 
 /// Generate (or regenerate) the meeting summary, streaming tokens to the UI.

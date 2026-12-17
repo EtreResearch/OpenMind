@@ -59,6 +59,8 @@ pub fn run() {
             commands::rename_meeting,
             commands::set_meeting_notes,
             commands::delete_meeting,
+            commands::saved_audio_usage,
+            commands::delete_saved_audio,
             commands::update_segment,
             commands::rename_speaker,
             commands::set_segment_speaker,

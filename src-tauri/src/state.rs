@@ -26,8 +26,10 @@ pub struct AppState {
     pub settings: RwLock<Settings>,
     engines: Mutex<HashMap<String, Arc<dyn SpeechEngine>>>,
     pub recording: Mutex<Option<ActiveRecording>>,
-    /// Held for the whole of `recording::start` (model load, device open), so two starts from the
-    /// UI, tray or calendar cannot both pass the "not recording" check and replace each other.
+    /// Held for the whole of `recording::start` (model load, device open) and while
+    /// `recording::stop` shuts devices down, so starts and stops from the UI, tray or calendar
+    /// cannot interleave: no two recordings replace each other, and an old stop's
+    /// `recording-state` event cannot land after a newer start's.
     pub starting: Mutex<()>,
     /// Serialises final passes: they are CPU-heavy.
     pub processing: Mutex<()>,

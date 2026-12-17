@@ -24,6 +24,7 @@ pub fn spawn(app: AppHandle) {
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut reminded: HashSet<(String, i64)> = HashSet::new();
         let mut last_calendar_fetch = Utc::now() - Duration::hours(1);
+        let mut fetched_urls: Vec<String> = Vec::new();
         let mut tick: u64 = 0;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -53,12 +54,24 @@ pub fn spawn(app: AppHandle) {
                     .collect();
             }
 
-            // 2. Calendar feeds (refresh every 5 min).
-            if !settings.detection.calendar_urls.is_empty() && Utc::now() - last_calendar_fetch > Duration::minutes(5) {
+            // 2. Calendar feeds (refresh every 5 min, and at once when the feed list changes).
+            let urls = &settings.detection.calendar_urls;
+            if *urls != fetched_urls {
+                // Events from removed feeds must not trigger reminders or auto-start.
+                fetched_urls = urls.clone();
+                last_calendar_fetch = Utc::now() - Duration::hours(1);
+                if !std::mem::take(&mut *state.upcoming.write()).is_empty() {
+                    let _ = app.emit("calendar-updated", ());
+                }
+            }
+            if !urls.is_empty() && Utc::now() - last_calendar_fetch > Duration::minutes(5) {
                 last_calendar_fetch = Utc::now();
-                let events = fetch_upcoming(&settings.detection.calendar_urls).await;
-                *state.upcoming.write() = events;
-                let _ = app.emit("calendar-updated", ());
+                let events = fetch_upcoming(urls).await;
+                // The feeds may have changed while fetching; keep the result only if they did not.
+                if state.settings().detection.calendar_urls == *urls {
+                    *state.upcoming.write() = events;
+                    let _ = app.emit("calendar-updated", ());
+                }
             }
 
             // 3. Reminders / auto-start (every 30 s).

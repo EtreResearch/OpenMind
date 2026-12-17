@@ -66,7 +66,7 @@ fn default_title() -> String {
 pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
     let state = app.state::<AppState>();
     let Some(_starting) = state.starting.try_lock() else {
-        bail!("a recording is already starting");
+        bail!("a recording is already starting or stopping");
     };
     if state.is_recording() {
         bail!("already recording");
@@ -157,6 +157,9 @@ pub fn set_paused(app: &AppHandle, paused: bool) -> Result<()> {
 /// Stop recording and queue the final pass. Blocking.
 pub fn stop(app: &AppHandle) -> Result<Meeting> {
     let state = app.state::<AppState>();
+    // Hold off new starts until this recording has fully shut down and said so; otherwise its
+    // `recording-state: false` could arrive after a newer recording announced itself.
+    let stopping = state.starting.lock();
     let active = state.recording.lock().take().ok_or_else(|| anyhow!("not recording"))?;
     active.running.store(false, Ordering::Relaxed);
     let id = active.meeting_id.clone();
@@ -165,6 +168,7 @@ pub fn stop(app: &AppHandle) -> Result<Meeting> {
     let _ = active.live.join();
     crate::tray::refresh(app);
     let _ = app.emit("recording-state", false);
+    drop(stopping);
 
     let info = info?;
     for w in &info.warnings {

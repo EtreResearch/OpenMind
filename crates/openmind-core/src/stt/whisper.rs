@@ -66,7 +66,7 @@ impl SpeechEngine for WhisperEngine {
 
         let eot = self.ctx.token_eot();
         let mut text = String::new();
-        let mut words: Vec<Word> = Vec::new();
+        let mut pieces: Vec<(Vec<u8>, f32, f32)> = Vec::new();
         for seg in state.as_iter() {
             let seg_text = seg.to_str_lossy().map(|c| c.into_owned()).unwrap_or_default();
             text.push_str(&seg_text);
@@ -75,22 +75,57 @@ impl SpeechEngine for WhisperEngine {
                 if tok.token_id() >= eot {
                     continue; // special / timestamp tokens
                 }
-                let piece = tok.to_str_lossy().map(|c| c.into_owned()).unwrap_or_default();
+                let bytes = tok.to_bytes().map(|b| b.to_vec()).unwrap_or_default();
                 let data = tok.token_data();
-                let (t0, t1) = (data.t0 as f32 / 100.0, data.t1 as f32 / 100.0);
-                if piece.starts_with(' ') || words.is_empty() {
-                    let w = piece.trim();
-                    if !w.is_empty() {
-                        words.push(Word { text: w.to_string(), start: t0, end: t1.max(t0) });
-                    }
-                } else if let Some(last) = words.last_mut() {
-                    last.text.push_str(&piece);
-                    last.end = t1.max(last.end);
-                }
+                pieces.push((bytes, data.t0 as f32 / 100.0, data.t1 as f32 / 100.0));
             }
         }
+        let words = words_from_tokens(pieces);
         let lang_id = state.full_lang_id_from_state();
         let language = whisper_rs::get_lang_str(lang_id).map(|s| s.to_string());
         Ok(ChunkTranscript { text: text.trim().to_string(), words, language })
+    }
+}
+
+/// Join byte-level tokens into timed words. A token starting with a space begins a new word.
+/// Bytes are decoded only once a word is complete: one multi-byte character can be split across
+/// tokens, and decoding each token on its own would turn it into replacement characters.
+fn words_from_tokens(tokens: impl IntoIterator<Item = (Vec<u8>, f32, f32)>) -> Vec<Word> {
+    let mut raw: Vec<(Vec<u8>, f32, f32)> = Vec::new();
+    for (bytes, t0, t1) in tokens {
+        match raw.last_mut() {
+            Some(last) if !bytes.starts_with(b" ") => {
+                last.0.extend_from_slice(&bytes);
+                last.2 = t1.max(last.2);
+            }
+            _ => raw.push((bytes, t0, t1.max(t0))),
+        }
+    }
+    raw.into_iter()
+        .filter_map(|(bytes, start, end)| {
+            let text = String::from_utf8_lossy(&bytes).trim().to_string();
+            (!text.is_empty()).then_some(Word { text, start, end })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_split_across_tokens_is_joined_before_decoding() {
+        // "é" is 0xC3 0xA9; whisper can emit the two bytes as separate tokens.
+        let toks = vec![
+            (b" caf".to_vec(), 0.0, 0.3),
+            (vec![0xC3], 0.3, 0.35),
+            (vec![0xA9], 0.35, 0.4),
+            (b" ok".to_vec(), 0.5, 0.7),
+            (b" ".to_vec(), 0.7, 0.7),
+        ];
+        let words = words_from_tokens(toks);
+        let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["café", "ok"]);
+        assert_eq!((words[0].start, words[0].end), (0.0, 0.4));
     }
 }

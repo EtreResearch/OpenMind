@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use openmind_core::audio::Recorder;
 use openmind_core::detect::CalendarEvent;
 use openmind_core::paths::Paths;
@@ -6,18 +6,21 @@ use openmind_core::settings::Settings;
 use openmind_core::storage::Db;
 use openmind_core::stt::{self, SpeechEngine};
 use openmind_core::Segment;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use tauri::{AppHandle, Manager};
 
 pub struct ActiveRecording {
     pub meeting_id: String,
     pub recorder: Recorder,
     pub live: JoinHandle<Vec<Segment>>,
-    /// Cleared when recording stops; ends the level-meter thread.
+    /// Cleared when recording stops; ends the level-meter and auto-stop threads.
     pub running: Arc<AtomicBool>,
+    /// Set when the user chooses to keep recording after the meeting seemed to end.
+    pub keep_recording: Arc<AtomicBool>,
 }
 
 pub struct AppState {
@@ -38,7 +41,77 @@ pub struct AppState {
     /// Meetings waiting for or running a final pass.
     pub queued: Mutex<HashSet<String>>,
     pub upcoming: RwLock<Vec<CalendarEvent>>,
+    /// Set while an update downloads and installs. Installing ends by restarting OpenMind, so no
+    /// recording, import, transcription, summary or answer may begin until it is done or has failed.
+    pub updating: AtomicBool,
+    /// Work in progress that an update waits for (see [`begin`]).
+    working: Mutex<Vec<Work>>,
 }
+
+/// Work that an update waits for instead of restarting OpenMind in the middle of it. Recordings
+/// and transcriptions have their own state (`recording`, `stopping`, `queued`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// Decoding and saving a file, until its transcription is queued.
+    Import,
+    /// Writing a summary, and the title suggested from it.
+    Summary,
+    /// Answering a question in Ask.
+    Answer,
+}
+
+impl Work {
+    /// Why an update has to wait.
+    pub fn busy_reason(self) -> &'static str {
+        match self {
+            Work::Import => "OpenMind is still importing a file. Install the update once it has finished.",
+            Work::Summary => "OpenMind is still writing a summary. Install the update once it has finished.",
+            Work::Answer => "OpenMind is still answering a question. Install the update once it has finished.",
+        }
+    }
+}
+
+/// Work in progress, registered by [`begin`] until this is dropped.
+pub struct Working {
+    app: AppHandle,
+    work: Work,
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        let state = self.app.state::<AppState>();
+        let mut working = state.working.lock();
+        if let Some(i) = working.iter().position(|w| *w == self.work) {
+            working.swap_remove(i);
+        }
+    }
+}
+
+/// Register work so that an update waits for it instead of restarting OpenMind halfway through,
+/// until the returned guard is dropped. Refused while an update is being installed.
+pub fn begin(app: &AppHandle, work: Work) -> Result<Working> {
+    let state = app.state::<AppState>();
+    let queued = state.queued.lock();
+    begin_queued(app, work, &queued)
+}
+
+/// [`begin`] for a caller that already holds `queued`, e.g. to pass a meeting from its final pass
+/// to its summary without an update finding it idle in between.
+///
+/// Checked and registered under `queued`, which `updates` holds while it looks for work and claims
+/// the app: either the update sees this work or the work sees the update.
+pub fn begin_queued(app: &AppHandle, work: Work, _queued: &MutexGuard<'_, HashSet<String>>) -> Result<Working> {
+    let state = app.state::<AppState>();
+    if state.is_updating() {
+        bail!(UPDATING);
+    }
+    state.working.lock().push(work);
+    Ok(Working { app: app.clone(), work })
+}
+
+/// Why a recording, import, transcription, summary or answer can't begin during an update.
+pub const UPDATING: &str =
+    "OpenMind is installing an update and will restart in a moment. Try again once it has reopened.";
 
 impl AppState {
     pub fn new(paths: Paths) -> Result<Self> {
@@ -55,6 +128,8 @@ impl AppState {
             processing: Mutex::new(()),
             queued: Mutex::new(HashSet::new()),
             upcoming: RwLock::new(vec![]),
+            updating: AtomicBool::new(false),
+            working: Mutex::new(vec![]),
         })
     }
 
@@ -88,6 +163,16 @@ impl AppState {
 
     pub fn is_recording(&self) -> bool {
         self.recording.lock().is_some()
+    }
+
+    /// Whether an update is downloading or installing (see [`AppState::updating`]).
+    pub fn is_updating(&self) -> bool {
+        self.updating.load(Ordering::SeqCst)
+    }
+
+    /// Work in progress that an update must wait for, if any (see [`begin`]).
+    pub fn working(&self) -> Option<Work> {
+        self.working.lock().first().copied()
     }
 
     /// Whether this meeting's transcript is about to be replaced (recording, stopping, or a final

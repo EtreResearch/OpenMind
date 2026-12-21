@@ -47,8 +47,11 @@ export function dayLabel(iso: string): string {
   const today = new Date();
   const yesterday = new Date();
   yesterday.setDate(today.getDate() - 1);
+  const tomorrow = new Date();
+  tomorrow.setDate(today.getDate() + 1);
   if (d.toDateString() === today.toDateString()) return "Today";
   if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  if (d.toDateString() === tomorrow.toDateString()) return "Tomorrow";
   return d.toLocaleDateString(undefined, {
     weekday: "short",
     month: "short",
@@ -61,18 +64,23 @@ export function timeLabel(iso: string): string {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
-/** Stable colour per speaker label. */
+/** Stable colour per speaker label (see --sp-* in styles.css); your own microphone uses the accent. */
 export function speakerColor(name: string | null | undefined): string {
-  if (!name) return "var(--muted)";
-  if (name === "You") return "var(--accent)";
-  let h = 0;
-  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  const hues = [12, 160, 200, 280, 40, 330, 100, 230];
-  return `hsl(${hues[h % hues.length]} 60% 52%)`;
+  if (!name) return "var(--ink-3)";
+  if (name === "You") return "var(--accent-text)";
+  const n = /^Speaker (\d+)$/.exec(name);
+  let h = n ? Number(n[1]) - 1 : 0;
+  if (!n) for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `var(--sp-${(h % 8) + 1})`;
 }
 
 export function speakerName(name: string | null | undefined): string {
   return name || "Unknown";
+}
+
+/** "Mon 21 Dec, 2:49 PM"-style date and time for headers. */
+export function dateTimeLabel(iso: string): string {
+  return `${dayLabel(iso)}, ${timeLabel(iso)}`;
 }
 
 export function cx(...parts: (string | false | null | undefined)[]): string {

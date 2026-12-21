@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import type { AppContext } from "../App";
 import { api, errorText, type AppInfo } from "../api";
+import { Icon, Mark } from "../components/Icon";
 import ModelManager from "../components/ModelManager";
-import { bytes, cx } from "../util";
+import { bytes } from "../util";
 
 const STEPS = ["Welcome", "Speech models", "Audio", "AI summaries"];
 
@@ -64,46 +65,59 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
   return (
     <div className="onboarding">
       <div className="onboarding-card">
-        <ol className="steps">
-          {STEPS.map((label, i) => (
-            <li key={label} className={cx(i === step && "active", i < step && "done")}>
-              {label}
-            </li>
-          ))}
-        </ol>
+        <div className="stepper" aria-label={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`}>
+          <span>
+            Step {step + 1} of {STEPS.length} · {STEPS[step]}
+          </span>
+          <div className="progress">
+            <div style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} />
+          </div>
+        </div>
 
         {step === 0 && (
           <div className="step">
-            <div className="logo-mark large" />
+            <Mark size={28} />
             <h1>Welcome to OpenMind</h1>
             <p>
-              OpenMind records your meetings, transcribes them with state-of-the-art speech models, identifies speakers,
-              and writes summaries with action items.
+              OpenMind records your meetings, transcribes them with the most accurate open speech models, works out who
+              said what, and writes summaries with action items.
             </p>
-            <ul className="checklist">
-              <li>Everything runs on this computer. Audio and transcripts never leave it.</li>
-              <li>Live transcript while you talk, then a high-accuracy pass when the meeting ends.</li>
-              <li>Search every meeting and export to Markdown, Word, SRT and more.</li>
+            <ul className="points">
+              <li>
+                <Icon name="shield" />
+                <span>Everything runs on this computer. Audio and transcripts never leave it.</span>
+              </li>
+              <li>
+                <Icon name="mic" />
+                <span>A live transcript while you talk, then a high-accuracy transcript when the meeting ends.</span>
+              </li>
+              <li>
+                <Icon name="search" />
+                <span>Search every meeting and export to Markdown, Word, subtitles and more.</span>
+              </li>
             </ul>
-            <p className="muted small">
-              Recording laws vary. Let participants know when you record a conversation.
-            </p>
+            <p className="small muted">Recording laws vary. Let participants know when you record a conversation.</p>
           </div>
         )}
 
         {step === 1 && (
-          <div className="step wide">
+          <div className="step">
             <h2>Download speech models</h2>
-            <p className="muted">
+            <p>
               The recommended set is NVIDIA Parakeet TDT 0.6B (top accuracy for English) plus voice-activity and speaker
               models. For other languages, add Whisper or Parakeet v3 below.
             </p>
             {missing.length > 0 ? (
-              <button className="btn primary big" onClick={downloadRecommended} disabled={downloading}>
-                {downloading ? "Downloading…" : `Download recommended (${bytes(totalSize)})`}
-              </button>
+              <div>
+                <button className="btn primary" onClick={downloadRecommended} disabled={downloading}>
+                  <Icon name="download" />
+                  {downloading ? "Downloading…" : `Download the recommended set (${bytes(totalSize)})`}
+                </button>
+              </div>
             ) : (
-              <p className="ok-line">✓ Recommended models installed.</p>
+              <p className="ok-line">
+                <Icon name="check" /> The recommended models are installed.
+              </p>
             )}
             <div className="scroll-box">
               <ModelManager ctx={ctx} />
@@ -126,9 +140,11 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
                 ))}
               </select>
             </label>
-            <label className="toggle-field">
+            <label className="switch-field">
               <input
                 type="checkbox"
+                role="switch"
+                className="switch"
                 checked={s.capture_system_audio}
                 disabled={info ? !info.system_audio_supported : false}
                 onChange={(e) => ctx.saveSettings({ ...s, capture_system_audio: e.target.checked })}
@@ -165,13 +181,13 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
             {llmStatus === "checking" && <p className="muted">Looking for a server at {s.llm.base_url}…</p>}
             {llmStatus === "ok" && (
               <p className="ok-line">
-                ✓ Found a server with {llmModels.length} model{llmModels.length === 1 ? "" : "s"}
+                <Icon name="check" /> Found a server with {llmModels.length} model{llmModels.length === 1 ? "" : "s"}
                 {llmModels.length > 0 && ` (using ${llmModels.includes(s.llm.model) ? s.llm.model : llmModels[0]})`}.
               </p>
             )}
             {llmStatus === "missing" && (
-              <div className="card">
-                <p>No server found at {s.llm.base_url}. To enable summaries:</p>
+              <div className="notice" style={{ display: "block" }}>
+                <p>No server found at {s.llm.base_url}. To turn on summaries:</p>
                 <ol>
                   <li>
                     Install Ollama from <code>ollama.com</code>.
@@ -185,7 +201,7 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
                     </button>
                   </li>
                 </ol>
-                <p className="muted small">You can also set this up later in Settings → AI summaries.</p>
+                <p className="muted small">You can also do this later in Settings → Summaries.</p>
               </div>
             )}
           </div>

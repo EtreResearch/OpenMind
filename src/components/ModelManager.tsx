@@ -69,10 +69,10 @@ export default function ModelManager({ ctx, filter }: { ctx: AppContext; filter?
   const kinds = [...new Set(list.map((m) => m.kind))];
 
   return (
-    <div className="model-manager">
+    <div className="models">
       {kinds.map((kind) => (
         <section key={kind}>
-          <h4>{KIND_LABEL[kind]}</h4>
+          <h3>{KIND_LABEL[kind]}</h3>
           {list
             .filter((m) => m.kind === kind)
             .map((m) => {
@@ -80,36 +80,49 @@ export default function ModelManager({ ctx, filter }: { ctx: AppContext; filter?
               const inUse = m.id === ctx.settings.live_model || m.id === ctx.settings.final_model;
               return (
                 <div key={m.id} className="model-row">
-                  <div className="model-info">
+                  <div>
                     <div className="model-name">
-                      <strong>{m.name}</strong>
-                      {m.recommended && <span className="pill pill-accent">recommended</span>}
-                      {m.installed && <span className="pill pill-ok">installed</span>}
-                      {inUse && <span className="pill">in use</span>}
+                      {m.name}
+                      <span className="model-tags">
+                        {m.installed && (
+                          <span className="tag-ok">
+                            <Icon name="check" size={12} /> Installed
+                          </span>
+                        )}
+                        {inUse && <span className="tag-plain">In use</span>}
+                        {m.recommended && !m.installed && <span className="tag-accent">Recommended</span>}
+                      </span>
                     </div>
-                    <p className="muted small">{m.description}</p>
-                    <p className="muted tiny">
-                      {m.languages.includes("multi") ? "~100 languages" : m.languages.join(", ").toUpperCase()}
+                    <p className="model-desc">{m.description}</p>
+                    <p className="model-facts">
+                      {m.languages.includes("multi") ? "About 100 languages" : m.languages.join(", ").toUpperCase()}
                       {m.speed_hint && ` · ${m.speed_hint}`}
                       {m.download_size > 0 && ` · ${bytes(m.download_size)}`} · {m.license}
                     </p>
                     {p && (
-                      <div className="progress labeled">
-                        <div style={{ width: `${p.total ? Math.round((p.downloaded / p.total) * 100) : 0}%` }} />
-                        <span>
+                      <div role="status">
+                        <div className="progress">
+                          <div style={{ width: `${p.total ? Math.round((p.downloaded / p.total) * 100) : 0}%` }} />
+                        </div>
+                        <p className="progress-label">
                           {p.stage === "downloading"
                             ? `${bytes(p.downloaded)} of ${bytes(p.total)}`
                             : p.stage === "verifying"
-                              ? "Verifying checksum…"
+                              ? "Checking the download…"
                               : "Unpacking…"}
-                        </span>
+                        </p>
                       </div>
                     )}
                   </div>
                   <div className="model-actions">
                     {m.installed ? (
-                      <button className="btn small" onClick={() => remove(m)} disabled={inUse} title={inUse ? "Selected in settings" : "Delete"}>
-                        <Icon name="trash" /> Remove
+                      <button
+                        className="btn small"
+                        onClick={() => remove(m)}
+                        disabled={inUse}
+                        title={inUse ? "Choose another model in Transcription first" : `Delete ${m.name} from this computer`}
+                      >
+                        Remove
                       </button>
                     ) : m.importable ? (
                       <button className="btn small" onClick={() => importFolder(m)}>
@@ -117,7 +130,7 @@ export default function ModelManager({ ctx, filter }: { ctx: AppContext; filter?
                       </button>
                     ) : (
                       <button className="btn small primary" onClick={() => download(m)} disabled={!!p}>
-                        <Icon name="download" /> {p ? "Downloading" : "Download"}
+                        <Icon name="download" /> {p ? "Downloading…" : "Download"}
                       </button>
                     )}
                   </div>

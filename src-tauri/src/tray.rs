@@ -62,7 +62,7 @@ pub fn toggle_recording(app: &AppHandle) {
         let result = if recording {
             crate::recording::stop(&app).map(|m| m.id)
         } else {
-            crate::recording::start(&app, None).map(|m| m.id)
+            crate::recording::start(&app, None, None).map(|m| m.id)
         };
         match result {
             Ok(id) => {

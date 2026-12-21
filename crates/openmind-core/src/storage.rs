@@ -19,6 +19,9 @@ pub struct Db {
 pub struct Meeting {
     pub id: String,
     pub title: String,
+    /// The title is the default one ("Meeting Dec 17, 2:49 PM"), which the AI summary may replace
+    /// with a descriptive one. Renaming the meeting clears it.
+    pub title_auto: bool,
     pub created_at: DateTime<Utc>,
     pub duration_sec: f32,
     pub status: MeetingStatus,
@@ -83,7 +86,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     model           TEXT,
     error           TEXT,
     notes           TEXT NOT NULL DEFAULT '',
-    transcript_kind TEXT
+    transcript_kind TEXT,
+    title_auto      INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS segments (
@@ -129,7 +133,7 @@ CREATE INDEX IF NOT EXISTS chat_meeting ON chat_messages(meeting_id, id);
 "#;
 
 const MEETING_COLS: &str = "m.id, m.title, m.created_at, m.duration_sec, m.status, m.audio_path, m.language, m.model, \
-     m.error, m.notes, m.transcript_kind, EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = m.id)";
+     m.error, m.notes, m.transcript_kind, EXISTS(SELECT 1 FROM summaries s WHERE s.meeting_id = m.id), m.title_auto";
 
 fn meeting_from_row(r: &Row) -> rusqlite::Result<Meeting> {
     Ok(Meeting {
@@ -145,6 +149,7 @@ fn meeting_from_row(r: &Row) -> rusqlite::Result<Meeting> {
         notes: r.get(9)?,
         transcript_kind: r.get(10)?,
         has_summary: r.get(11)?,
+        title_auto: r.get(12)?,
     })
 }
 
@@ -169,31 +174,52 @@ fn fts_terms(input: &str) -> Vec<String> {
         .collect()
 }
 
+/// Bring databases created by older versions up to the current schema.
+fn migrate(conn: &Connection) -> Result<()> {
+    let has_column = |table: &str, column: &str| -> rusqlite::Result<bool> {
+        conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?.exists(params![table, column])
+    };
+    if !has_column("meetings", "title_auto")? {
+        conn.execute_batch(
+            "ALTER TABLE meetings ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 0;
+             -- Recordings that still carry the default name, e.g. \"Meeting Dec 17, 2:49 PM\".
+             UPDATE meetings SET title_auto = 1
+              WHERE title GLOB 'Meeting [A-Z][a-z][a-z] [0-9]*, [0-9]*:[0-9][0-9] [AP]M';",
+        )?;
+    }
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Self::init(Connection::open(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn: Arc::new(Mutex::new(conn)) })
     }
 
     // ---- meetings -------------------------------------------------------------------------
 
+    /// `title_auto`: the title is a default the AI summary may replace (see [`Db::set_auto_title`]).
     pub fn create_meeting(
         &self,
         id: &str,
         title: &str,
+        title_auto: bool,
         audio_path: Option<&str>,
         model: Option<&str>,
     ) -> Result<Meeting> {
         self.conn.lock().execute(
-            "INSERT INTO meetings (id, title, created_at, status, audio_path, model) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, title, Utc::now(), MeetingStatus::Recording.as_str(), audio_path, model],
+            "INSERT INTO meetings (id, title, title_auto, created_at, status, audio_path, model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, title, title_auto, Utc::now(), MeetingStatus::Recording.as_str(), audio_path, model],
         )?;
         self.meeting(id)
     }
@@ -227,9 +253,30 @@ impl Db {
         Ok(())
     }
 
+    /// Rename a meeting. The name is the user's from now on: the AI summary leaves it alone.
     pub fn set_title(&self, id: &str, title: &str) -> Result<()> {
-        self.conn.lock().execute("UPDATE meetings SET title = ?2 WHERE id = ?1", params![id, title])?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("the name cannot be empty"));
+        }
+        let n = self
+            .conn
+            .lock()
+            .execute("UPDATE meetings SET title = ?2, title_auto = 0 WHERE id = ?1", params![id, title])?;
+        if n == 0 {
+            return Err(anyhow!("meeting {id} not found"));
+        }
         Ok(())
+    }
+
+    /// Replace a default title with a generated one, unless the user renamed the meeting
+    /// meanwhile. Returns whether the title changed. The new title is kept from then on.
+    pub fn set_auto_title(&self, id: &str, title: &str) -> Result<bool> {
+        let n = self.conn.lock().execute(
+            "UPDATE meetings SET title = ?2, title_auto = 0 WHERE id = ?1 AND title_auto = 1",
+            params![id, title.trim()],
+        )?;
+        Ok(n > 0)
     }
 
     pub fn set_notes(&self, id: &str, notes: &str) -> Result<()> {
@@ -521,7 +568,7 @@ mod tests {
     #[test]
     fn meeting_lifecycle_search_and_cascade() {
         let db = Db::open_in_memory().unwrap();
-        let m = db.create_meeting("m1", "Quarterly planning", Some("/x/mix.wav"), None).unwrap();
+        let m = db.create_meeting("m1", "Quarterly planning", false, Some("/x/mix.wav"), None).unwrap();
         assert_eq!(m.status, MeetingStatus::Recording);
         db.append_segment("m1", &seg("We should ship the roadmap in March", 0.0, "S1")).unwrap();
         db.replace_segments(
@@ -565,14 +612,14 @@ mod tests {
     #[test]
     fn only_finished_meetings_offer_their_audio_for_deletion() {
         let db = Db::open_in_memory().unwrap();
-        db.create_meeting("done", "Done", Some("/x/done/mix.wav"), None).unwrap();
+        db.create_meeting("done", "Done", false, Some("/x/done/mix.wav"), None).unwrap();
         db.set_status("done", MeetingStatus::Ready, None).unwrap();
-        db.create_meeting("busy", "Busy", Some("/x/busy/mix.wav"), None).unwrap();
+        db.create_meeting("busy", "Busy", false, Some("/x/busy/mix.wav"), None).unwrap();
         db.set_status("busy", MeetingStatus::Processing, None).unwrap();
-        db.create_meeting("failed", "Failed", Some("/x/failed/mix.wav"), None).unwrap();
+        db.create_meeting("failed", "Failed", false, Some("/x/failed/mix.wav"), None).unwrap();
         db.set_status("failed", MeetingStatus::Error, Some("boom")).unwrap();
         // Final pass failed but the live transcript was kept: ready, with the error.
-        db.create_meeting("live", "Live only", Some("/x/live/mix.wav"), None).unwrap();
+        db.create_meeting("live", "Live only", false, Some("/x/live/mix.wav"), None).unwrap();
         db.set_status("live", MeetingStatus::Ready, Some("final pass failed")).unwrap();
 
         let ids: Vec<String> = db.ready_meetings_with_audio().unwrap().into_iter().map(|m| m.id).collect();
@@ -581,6 +628,58 @@ mod tests {
         db.clear_audio_path("done").unwrap();
         assert!(db.meeting("done").unwrap().audio_path.is_none());
         assert!(db.ready_meetings_with_audio().unwrap().is_empty());
+    }
+
+    #[test]
+    fn renaming_keeps_the_name_and_ai_titles_only_replace_defaults() {
+        let db = Db::open_in_memory().unwrap();
+        db.create_meeting("auto", "Meeting Dec 17, 2:49 PM", true, None, None).unwrap();
+        db.create_meeting("named", "Design review", false, None, None).unwrap();
+        assert!(db.meeting("auto").unwrap().title_auto);
+
+        // A generated title replaces only a default one, once.
+        assert!(!db.set_auto_title("named", "Something else").unwrap());
+        assert_eq!(db.meeting("named").unwrap().title, "Design review");
+        assert!(db.set_auto_title("auto", "Roadmap planning").unwrap());
+        let m = db.meeting("auto").unwrap();
+        assert_eq!((m.title.as_str(), m.title_auto), ("Roadmap planning", false));
+        assert!(!db.set_auto_title("auto", "Another title").unwrap());
+
+        // The user's name wins over a later generated one.
+        db.create_meeting("renamed", "Meeting Dec 18, 9:00 AM", true, None, None).unwrap();
+        db.set_title("renamed", "  Standup  ").unwrap();
+        assert!(!db.set_auto_title("renamed", "Daily sync").unwrap());
+        assert_eq!(db.meeting("renamed").unwrap().title, "Standup");
+
+        assert!(db.set_title("renamed", "   ").is_err(), "empty names are refused");
+        assert!(db.set_title("missing", "Name").is_err());
+        assert_eq!(db.search("standup", 10).unwrap().len(), 1, "search finds the new name");
+    }
+
+    #[test]
+    fn old_databases_gain_the_title_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            // The meetings table as version 0.1.0 created it.
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE meetings (id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL,
+                 duration_sec REAL NOT NULL DEFAULT 0, status TEXT NOT NULL, audio_path TEXT, language TEXT,
+                 model TEXT, error TEXT, notes TEXT NOT NULL DEFAULT '', transcript_kind TEXT);
+                 INSERT INTO meetings (id, title, created_at, status) VALUES
+                   ('a', 'Meeting Dec 17, 2:49 PM', '2026-12-17T14:49:00Z', 'ready'),
+                   ('b', 'Meeting Jan 3, 10:05 AM', '2027-01-03T10:05:00Z', 'ready'),
+                   ('c', 'Meeting with Dana', '2026-12-18T09:00:00Z', 'ready');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let auto = |id: &str| db.meeting(id).unwrap().title_auto;
+        assert!(auto("a") && auto("b"));
+        assert!(!auto("c"), "a name the user chose is not a default");
+        drop(db);
+        assert!(Db::open(&path).unwrap().meeting("a").unwrap().title_auto, "migrating twice is harmless");
     }
 
     #[test]

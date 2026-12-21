@@ -99,8 +99,8 @@ pub fn spawn(app: AppHandle) {
                         }
                     }
                     if auto_start && live && begun && auto_started.insert(key) && !state.is_recording() {
-                        let (app_c, title) = (app.clone(), e.title.clone());
-                        std::thread::spawn(move || match crate::recording::start(&app_c, Some(title)) {
+                        let (app_c, title, end) = (app.clone(), e.title.clone(), e.end);
+                        std::thread::spawn(move || match crate::recording::start(&app_c, Some(title), Some(end)) {
                             Ok(m) => {
                                 notify(&app_c, "Recording started", &m.title);
                                 let _ = app_c.emit("navigate-meeting", m.id);

@@ -123,6 +123,7 @@ async fn main() -> Result<()> {
             let meeting = openmind_core::storage::Meeting {
                 id: "cli".into(),
                 title: file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                title_auto: false,
                 created_at: chrono::Utc::now(),
                 duration_sec: r.duration_sec,
                 status: MeetingStatus::Ready,

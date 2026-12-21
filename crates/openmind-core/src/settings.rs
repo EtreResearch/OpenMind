@@ -35,6 +35,8 @@ pub struct Settings {
 
     pub llm: LlmSettings,
     pub detection: DetectionSettings,
+    /// Look for new versions of OpenMind and offer to install them.
+    pub check_updates: bool,
     /// Set once the onboarding wizard finished.
     pub onboarded: bool,
 }
@@ -57,6 +59,7 @@ impl Default for Settings {
             vocabulary: vec![],
             llm: LlmSettings::default(),
             detection: DetectionSettings::default(),
+            check_updates: true,
             onboarded: false,
         }
     }
@@ -102,11 +105,23 @@ pub struct DetectionSettings {
     pub remind_minutes_before: i64,
     /// Start recording without asking when a calendar event begins.
     pub auto_start_calendar: bool,
+    /// Stop recording when the meeting ends: the call app lets go of the microphone, the calendar
+    /// event is over, or (see below) nobody speaks for a while.
+    pub auto_stop: bool,
+    /// With `auto_stop`, also stop after this many minutes without speech; `0` = never for silence.
+    pub stop_after_silence_minutes: u32,
 }
 
 impl Default for DetectionSettings {
     fn default() -> Self {
-        Self { watch_apps: true, calendar_urls: vec![], remind_minutes_before: 1, auto_start_calendar: false }
+        Self {
+            watch_apps: true,
+            calendar_urls: vec![],
+            remind_minutes_before: 1,
+            auto_start_calendar: false,
+            auto_stop: true,
+            stop_after_silence_minutes: 5,
+        }
     }
 }
 

@@ -29,7 +29,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 
 #[derive(Serialize)]
 pub struct AppInfo {
-    version: &'static str,
+    version: String,
     data_dir: String,
     platform: &'static str,
     sherpa_onnx: &'static str,
@@ -37,9 +37,10 @@ pub struct AppInfo {
 }
 
 #[tauri::command]
-pub fn app_info(state: State<AppState>) -> AppInfo {
+pub fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
     AppInfo {
-        version: env!("CARGO_PKG_VERSION"),
+        // The release workflow stamps the version into tauri.conf.json; the crates keep theirs.
+        version: app.package_info().version.to_string(),
         data_dir: state.paths.root.to_string_lossy().into_owned(),
         platform: std::env::consts::OS,
         sherpa_onnx: sherpa_onnx_version(),
@@ -67,6 +68,20 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> CmdResult<()
 #[tauri::command]
 pub fn list_audio_devices() -> Vec<String> {
     audio::list_input_devices()
+}
+
+// ---- updates --------------------------------------------------------------------------------
+
+/// Look for a newer version now. `None` when this is the latest.
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> CmdResult<Option<crate::updates::UpdateInfo>> {
+    crate::updates::check(&app).await.map_err(err)
+}
+
+/// Install the update the last check found, then restart OpenMind.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> CmdResult<()> {
+    crate::updates::install(&app).await.map_err(err)
 }
 
 // ---- models ---------------------------------------------------------------------------------
@@ -114,9 +129,20 @@ pub struct RecordingStatus {
     paused: bool,
 }
 
+/// `event_end`: the end of the calendar event being recorded (RFC 3339), if any.
 #[tauri::command]
-pub async fn start_recording(app: AppHandle, title: Option<String>) -> CmdResult<Meeting> {
-    blocking(move || recording::start(&app, title)).await
+pub async fn start_recording(
+    app: AppHandle,
+    title: Option<String>,
+    event_end: Option<chrono::DateTime<chrono::Utc>>,
+) -> CmdResult<Meeting> {
+    blocking(move || recording::start(&app, title, event_end)).await
+}
+
+/// Cancel the automatic stop the end of a meeting started.
+#[tauri::command]
+pub fn keep_recording(app: AppHandle) -> CmdResult<()> {
+    recording::keep_recording(&app).map_err(err)
 }
 
 #[tauri::command]
@@ -148,8 +174,7 @@ pub fn retranscribe(app: AppHandle, state: State<AppState>, meeting_id: String) 
     if state.is_capturing(&meeting_id) {
         return Err("This meeting is still being recorded. Stop the recording first.".into());
     }
-    state.db.set_status(&meeting_id, openmind_core::MeetingStatus::Processing, None).map_err(err)?;
-    recording::queue_final_pass(&app, meeting_id.clone());
+    recording::transcribe_again(&app, &meeting_id).map_err(err)?;
     let _ = app.emit("meeting-updated", meeting_id);
     Ok(())
 }
@@ -180,8 +205,11 @@ pub fn get_meeting(state: State<AppState>, id: String) -> CmdResult<MeetingDetai
 }
 
 #[tauri::command]
-pub fn rename_meeting(state: State<AppState>, id: String, title: String) -> CmdResult<()> {
-    state.db.set_title(&id, title.trim()).map_err(err)
+pub fn rename_meeting(app: AppHandle, state: State<AppState>, id: String, title: String) -> CmdResult<()> {
+    let title: String = title.trim().chars().take(200).collect();
+    state.db.set_title(&id, &title).map_err(err)?;
+    let _ = app.emit("meeting-updated", id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -312,6 +340,8 @@ pub fn clear_chat(state: State<AppState>, meeting_id: Option<String>) -> CmdResu
 
 #[tauri::command]
 pub async fn ask(app: AppHandle, meeting_id: Option<String>, question: String) -> CmdResult<ChatMessage> {
+    // An update waits for the answer, which is saved only once complete.
+    let _working = crate::state::begin(&app, crate::state::Work::Answer).map_err(err)?;
     let state = app.state::<AppState>();
     let history: Vec<Message> = state
         .db

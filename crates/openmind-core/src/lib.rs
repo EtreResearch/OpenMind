@@ -13,8 +13,10 @@
 //! * [`export`]    – Markdown / TXT / SRT / VTT / DOCX / JSON export
 //! * [`llm`]       – summaries, action items and chat over any OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp…)
 //! * [`detect`]    – meeting detection from running apps and calendar (ICS) feeds
+//! * [`autostop`]  – deciding when the meeting being recorded has ended
 
 pub mod audio;
+pub mod autostop;
 pub mod detect;
 pub mod diarize;
 pub mod export;

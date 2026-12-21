@@ -3,17 +3,24 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
 import type { AppContext } from "../App";
 import { api, errorText, type AppInfo, type AudioUsage, type Settings } from "../api";
+import { Icon } from "../components/Icon";
 import ModelManager from "../components/ModelManager";
 import { bytes, cx } from "../util";
 
 const SECTIONS = [
   { id: "transcription", label: "Transcription" },
-  { id: "models", label: "Models" },
+  { id: "models", label: "Speech models" },
   { id: "audio", label: "Audio" },
-  { id: "ai", label: "AI summaries" },
-  { id: "detection", label: "Meeting detection" },
+  { id: "ai", label: "Summaries" },
+  { id: "meetings", label: "Meetings" },
+  { id: "updates", label: "Updates" },
   { id: "about", label: "Storage & about" },
 ];
+
+/** Older links used "detection" for the Meetings section. */
+const sectionId = (s?: string) => (s === "detection" ? "meetings" : (s ?? "transcription"));
+
+const SILENCE_CHOICES = [0, 2, 5, 10, 15, 30];
 
 const LANGUAGES: [string, string][] = [
   ["auto", "Detect automatically"],
@@ -37,12 +44,12 @@ const LANGUAGES: [string, string][] = [
 ];
 
 export default function SettingsView({ ctx, section }: { ctx: AppContext; section?: string }) {
-  const [active, setActive] = useState(section ?? "transcription");
+  const [active, setActive] = useState(sectionId(section));
   const [draft, setDraft] = useState<Settings>(ctx.settings);
   const [saving, setSaving] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(ctx.settings);
 
-  useEffect(() => setActive(section ?? "transcription"), [section]);
+  useEffect(() => setActive(sectionId(section)), [section]);
 
   const set = (patch: Partial<Settings>) => setDraft((d) => ({ ...d, ...patch }));
   const save = async () => {
@@ -59,9 +66,9 @@ export default function SettingsView({ ctx, section }: { ctx: AppContext; sectio
 
   return (
     <div className="page settings">
-      <header className="page-header row">
-        <h1>Settings</h1>
-        <div className={cx("save-bar", dirty && "visible")}>
+      <header className="page-header">
+        <h1 className="page-title">Settings</h1>
+        <div className={cx("save-actions", dirty && "visible")} aria-hidden={!dirty}>
           <button className="btn" onClick={() => setDraft(ctx.settings)} disabled={!dirty}>
             Discard
           </button>
@@ -71,9 +78,14 @@ export default function SettingsView({ ctx, section }: { ctx: AppContext; sectio
         </div>
       </header>
       <div className="settings-layout">
-        <nav className="settings-nav">
+        <nav className="settings-nav" aria-label="Settings sections">
           {SECTIONS.map((s) => (
-            <button key={s.id} className={cx(active === s.id && "active")} onClick={() => setActive(s.id)}>
+            <button
+              key={s.id}
+              className={cx("nav-item", active === s.id && "active")}
+              aria-current={active === s.id ? "page" : undefined}
+              onClick={() => setActive(s.id)}
+            >
               {s.label}
             </button>
           ))}
@@ -81,17 +93,18 @@ export default function SettingsView({ ctx, section }: { ctx: AppContext; sectio
         <div className="settings-body">
           {active === "transcription" && <Transcription ctx={ctx} draft={draft} set={set} />}
           {active === "models" && (
-            <>
-              <p className="muted">
+            <div className="form" style={{ maxWidth: 760 }}>
+              <p className="intro">
                 Models run entirely on this computer. Parakeet is the most accurate choice for English; Whisper covers 99
-                languages.
+                languages. Choose which ones transcribe in Transcription.
               </p>
               <ModelManager ctx={ctx} />
-            </>
+            </div>
           )}
           {active === "audio" && <Audio ctx={ctx} draft={draft} set={set} />}
           {active === "ai" && <Ai ctx={ctx} draft={draft} set={set} />}
-          {active === "detection" && <Detection ctx={ctx} draft={draft} set={set} />}
+          {active === "meetings" && <Meetings ctx={ctx} draft={draft} set={set} />}
+          {active === "updates" && <Updates ctx={ctx} draft={draft} set={set} />}
           {active === "about" && <About />}
         </div>
       </div>
@@ -111,10 +124,29 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   );
 }
 
-function Toggle({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+function Toggle({
+  label,
+  hint,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (v: boolean) => void;
+}) {
   return (
-    <label className="toggle-field">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="switch-field">
+      <input
+        type="checkbox"
+        role="switch"
+        className="switch"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
       <span>
         <span className="field-label">{label}</span>
         {hint && <span className="field-hint">{hint}</span>}
@@ -170,7 +202,7 @@ function Transcription({ ctx, draft, set }: SectionProps & { ctx: AppContext }) 
         />
       </Field>
 
-      <h3>Speakers</h3>
+      <h2>Speakers</h2>
       <Toggle
         label="Identify speakers"
         hint={diarizationReady ? "Runs after the meeting." : "Needs the two speaker models from the Models section."}
@@ -179,6 +211,7 @@ function Transcription({ ctx, draft, set }: SectionProps & { ctx: AppContext }) 
       />
       <Field label="Number of speakers" hint="0 detects the number automatically. Set it when you know it for better labels.">
         <input
+          className="narrow"
           type="number"
           min={0}
           max={20}
@@ -206,9 +239,10 @@ function Transcription({ ctx, draft, set }: SectionProps & { ctx: AppContext }) 
         onChange={(v) => set({ label_mic_as_you: v })}
       />
 
-      <h3>Performance</h3>
+      <h2>Performance</h2>
       <Field label="CPU threads" hint="0 picks automatically (cores − 1, at most 8).">
         <input
+          className="narrow"
           type="number"
           min={0}
           max={64}
@@ -336,13 +370,18 @@ function Ai({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
 
   return (
     <div className="form">
-      <Toggle label="Enable AI summaries and chat" checked={llm.enabled} onChange={(v) => setLlm({ enabled: v })} />
-      <p className="muted small">
-        OpenMind talks to any OpenAI-compatible server. For fully local use install{" "}
-        <strong>Ollama</strong> and run <code>ollama pull llama3.2:3b</code> (or a larger model such as{" "}
-        <code>qwen3:8b</code> for better summaries). LM Studio (<code>http://localhost:1234/v1</code>) and the llama.cpp
-        server work too.
+      <p className="intro">
+        Summaries, action items, meeting names and chat come from a language model on an OpenAI-compatible server. To
+        keep everything on this computer, install <strong>Ollama</strong> and run <code>ollama pull llama3.2:3b</code>{" "}
+        (or <code>qwen3:8b</code> for better summaries with 16 GB of memory). LM Studio (
+        <code>http://localhost:1234/v1</code>) and the llama.cpp server work too.
       </p>
+      <Toggle
+        label="Summaries and chat"
+        hint="Off: transcripts only."
+        checked={llm.enabled}
+        onChange={(v) => setLlm({ enabled: v })}
+      />
       <Field label="Server URL">
         <div className="inline">
           <input value={llm.base_url} onChange={(e) => setLlm({ base_url: e.target.value })} />
@@ -383,7 +422,8 @@ function Ai({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
         />
       </Field>
       <Toggle
-        label="Summarise automatically after each meeting"
+        label="Summarise each meeting when it ends"
+        hint="Meetings you haven’t renamed also get a descriptive name from their summary."
         checked={llm.auto_summarize}
         onChange={(v) => setLlm({ auto_summarize: v })}
       />
@@ -391,21 +431,46 @@ function Ai({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
   );
 }
 
-function Detection({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
+function Meetings({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
   const d = draft.detection;
   const setD = (p: Partial<Settings["detection"]>) => set({ detection: { ...d, ...p } });
   const [refreshing, setRefreshing] = useState(false);
   return (
     <div className="form">
       <Toggle
-        label="Notify me when a call starts"
+        label="Stop recording when the meeting ends"
+        hint="When Zoom, Teams, Meet in a browser or another call app releases the microphone, or a calendar meeting you recorded is over and the room goes quiet. You get 20 seconds to keep recording."
+        checked={d.auto_stop}
+        onChange={(v) => setD({ auto_stop: v })}
+      />
+      <Field
+        label="Also stop after silence"
+        hint="For calls OpenMind can’t see, such as a phone on speaker. Ignored while you pause."
+      >
+        <select
+          value={d.stop_after_silence_minutes}
+          disabled={!d.auto_stop}
+          onChange={(e) => setD({ stop_after_silence_minutes: Number(e.target.value) })}
+          style={{ maxWidth: 280 }}
+        >
+          {SILENCE_CHOICES.map((m) => (
+            <option key={m} value={m}>
+              {m === 0 ? "Never" : `After ${m} minutes without speech`}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Toggle
+        label="Tell me when a call starts"
         hint="Watches for Zoom, Microsoft Teams, Webex, Slack, Discord, FaceTime and browser calls that use the microphone."
         checked={d.watch_apps}
         onChange={(v) => setD({ watch_apps: v })}
       />
+
+      <h2>Calendar</h2>
       <Field
         label="Calendar feeds"
-        hint="One iCalendar (ICS) link per line, e.g. Google Calendar → Settings → “Secret address in iCal format”, or Outlook → Publish calendar → ICS."
+        hint="One private ICS link per line. Google Calendar: Settings → your calendar → “Secret address in iCal format”. Outlook: Settings → Calendar → Shared calendars → Publish a calendar → ICS."
       >
         <textarea
           rows={3}
@@ -419,7 +484,7 @@ function Detection({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
         <button
           className="btn small"
           disabled={refreshing || JSON.stringify(d.calendar_urls) !== JSON.stringify(ctx.settings.detection.calendar_urls)}
-          title="Save first to refresh new feeds"
+          title="Save first to load new feeds"
           onClick={async () => {
             setRefreshing(true);
             try {
@@ -432,11 +497,12 @@ function Detection({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
             }
           }}
         >
-          {refreshing ? "Refreshing…" : "Refresh now"}
+          <Icon name="refresh" /> {refreshing ? "Refreshing…" : "Refresh now"}
         </button>
       </div>
-      <Field label="Remind me (minutes before)">
+      <Field label="Reminder" hint="Minutes before a meeting starts. 0 reminds you as it starts.">
         <input
+          className="narrow"
           type="number"
           min={0}
           max={30}
@@ -445,10 +511,63 @@ function Detection({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
         />
       </Field>
       <Toggle
-        label="Start recording automatically when a calendar meeting begins"
+        label="Start recording when a calendar meeting begins"
         hint="Applies to every timed event in your feeds. Make sure participants know they are being recorded."
         checked={d.auto_start_calendar}
         onChange={(v) => setD({ auto_start_calendar: v })}
+      />
+    </div>
+  );
+}
+
+function Updates({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
+  const u = ctx.updates;
+  const [info, setInfo] = useState<AppInfo | null>(null);
+  const [checked, setChecked] = useState<string | null>(null);
+  useEffect(() => {
+    api.appInfo().then(setInfo);
+  }, []);
+
+  const checkNow = async () => {
+    try {
+      const found = await u.check();
+      setChecked(found ? null : `You have the latest version.`);
+    } catch (e) {
+      setChecked(`Couldn’t check for updates: ${errorText(e)}`);
+    }
+  };
+
+  const busy = u.phase === "downloading" || u.phase === "installing";
+  return (
+    <div className="form">
+      <div className="version-line">
+        <div className="grow">
+          <strong>OpenMind {info?.version ?? ""}</strong>
+          <p className="muted small" role="status">
+            {u.available
+              ? `Version ${u.available.version} is available.`
+              : u.phase === "checking"
+                ? "Checking…"
+                : (checked ?? "Updates come from the project’s releases on GitHub.")}
+          </p>
+        </div>
+        {u.available ? (
+          <button className="btn primary" onClick={u.install} disabled={busy || !!ctx.recordingId}>
+            {busy ? "Updating…" : "Update and restart"}
+          </button>
+        ) : (
+          <button className="btn" onClick={checkNow} disabled={u.phase !== "idle"}>
+            Check now
+          </button>
+        )}
+      </div>
+      {u.available && ctx.recordingId && <p className="field-hint">You can update once this recording has stopped.</p>}
+      {u.error && <p className="field-hint" style={{ color: "var(--danger)" }}>Couldn’t update: {u.error}</p>}
+      <Toggle
+        label="Check for updates automatically"
+        hint="Shortly after OpenMind starts and every six hours. New versions are offered in the sidebar and installed only when you agree; each one is checked against the project’s signing key first."
+        checked={draft.check_updates}
+        onChange={(v) => set({ check_updates: v })}
       />
     </div>
   );
@@ -464,21 +583,27 @@ function About() {
     <div className="form">
       <Field label="Data folder" hint="Recordings, transcripts (SQLite), models and settings. Nothing is uploaded.">
         <div className="inline">
-          <code className="path">{info.data_dir}</code>
+          <code className="path" title={info.data_dir}>
+            {info.data_dir}
+          </code>
           <button className="btn small" onClick={() => openPath(info.data_dir)}>
             Open
           </button>
         </div>
       </Field>
       <p className="muted small">
-        OpenMind {info.version} · {info.platform} · sherpa-onnx {info.sherpa_onnx}
+        OpenMind {info.version} · {platformName(info.platform)} · sherpa-onnx {info.sherpa_onnx}
         <br />
         MIT licensed. Speech models keep their own licences (NVIDIA Parakeet: CC-BY-4.0 / NVIDIA Open Model License;
-        Whisper: MIT; pyannote: MIT; WeSpeaker: Apache-2.0).
+        Whisper: MIT; pyannote: MIT; WeSpeaker: Apache-2.0). IBM Plex typeface: SIL Open Font License.
       </p>
       <p className="muted small">
         Recording laws differ between countries and states. Tell participants when you record a meeting.
       </p>
     </div>
   );
+}
+
+function platformName(os: string): string {
+  return ({ macos: "macOS", windows: "Windows", linux: "Linux" } as Record<string, string>)[os] ?? os;
 }

@@ -7,7 +7,10 @@ import remarkGfm from "remark-gfm";
 import type { AppContext } from "../App";
 import { api, errorText, type ExportFormat, type MeetingDetail, type ProcessingEvent, type Segment } from "../api";
 import { Icon } from "../components/Icon";
-import { clock, cx, dayLabel, duration, speakerColor, speakerName, timeLabel, useEvent } from "../util";
+import { MenuButton } from "../components/Menu";
+import { EditableTitle } from "../components/Rename";
+import { INSTALLING_HINT } from "../components/Updates";
+import { clock, cx, dateTimeLabel, duration, speakerColor, speakerName, useEvent } from "../util";
 import AskView from "./AskView";
 
 type Tab = "summary" | "transcript" | "notes" | "chat";
@@ -21,23 +24,22 @@ const STAGES: Record<ProcessingEvent["stage"], string> = {
 
 const EXPORTS: { format: ExportFormat; label: string }[] = [
   { format: "md", label: "Markdown (.md)" },
-  { format: "docx", label: "Word (.docx)" },
+  { format: "docx", label: "Word document (.docx)" },
   { format: "txt", label: "Plain text (.txt)" },
   { format: "srt", label: "Subtitles (.srt)" },
-  { format: "vtt", label: "WebVTT (.vtt)" },
+  { format: "vtt", label: "Web subtitles (.vtt)" },
   { format: "json", label: "JSON (.json)" },
 ];
 
 export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext; meetingId: string; seek?: number }) {
+  const toast = ctx.toast;
   const [detail, setDetail] = useState<MeetingDetail | null>(null);
   const [tab, setTab] = useState<Tab>(seek !== undefined || !ctx.settings.llm.enabled ? "transcript" : "summary");
   const [progress, setProgress] = useState<ProcessingEvent | null>(null);
   const [summaryDraft, setSummaryDraft] = useState<string | null>(null);
   const [summaryStage, setSummaryStage] = useState<string | null>(null);
   const [time, setTime] = useState(0);
-  const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
-  const [exportOpen, setExportOpen] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
   const notesTimer = useRef<number | undefined>(undefined);
   const seeked = useRef(false);
@@ -46,13 +48,12 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
     try {
       const d = await api.getMeeting(meetingId);
       setDetail(d);
-      setTitle(d.meeting.title);
       setNotes((n) => (notesTimer.current ? n : d.meeting.notes));
       if (!d.processing) setProgress(null);
     } catch (e) {
-      ctx.toast(errorText(e), "error");
+      toast(errorText(e), "error");
     }
-  }, [meetingId, ctx]);
+  }, [meetingId, toast]);
 
   useEffect(() => {
     load();
@@ -102,7 +103,7 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
     return [...seen.entries()].sort((a, b) => b[1] - a[1]);
   }, [detail]);
 
-  if (!detail) return <div className="page loading" />;
+  if (!detail) return <MeetingSkeleton />;
   const m = detail.meeting;
   const processing = detail.processing || m.status === "processing";
 
@@ -112,10 +113,13 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
     audio.current.play().catch(() => {});
   };
 
-  const saveTitle = async () => {
-    if (title.trim() && title.trim() !== m.title) {
-      await api.renameMeeting(m.id, title.trim());
+  const rename = async (name: string) => {
+    try {
+      await api.renameMeeting(m.id, name);
       ctx.reloadMeetings();
+    } catch (e) {
+      ctx.toast(errorText(e), "error");
+      throw e;
     }
   };
 
@@ -129,7 +133,6 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
   };
 
   const doExport = async (format: ExportFormat) => {
-    setExportOpen(false);
     const safe = m.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "meeting";
     const path = await save({ defaultPath: `${safe}.${format}`, filters: [{ name: format.toUpperCase(), extensions: [format] }] });
     if (!path) return;
@@ -172,9 +175,10 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
   };
 
   const remove = async () => {
-    const ok = await ask(`Delete “${m.title}”, its audio and transcript? This cannot be undone.`, {
+    const ok = await ask(`Delete “${m.title}” and its transcript? This can’t be undone.`, {
       title: "Delete meeting",
       kind: "warning",
+      okLabel: "Delete",
     });
     if (!ok) return;
     await api.deleteMeeting(m.id);
@@ -182,89 +186,93 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
     ctx.navigate({ kind: "home" });
   };
 
-  const activeIdx = detail.segments.findIndex((s) => time >= s.start && time < s.end + 0.3);
+  // The paragraph being played; none until the audio has been played.
+  const activeIdx = m.audio_path && time > 0 ? detail.segments.findIndex((s) => time >= s.start && time < s.end + 0.3) : -1;
+
+  const recordingThis = ctx.recordingId === m.id;
+  const finalModel = ctx.models.find((x) => x.id === ctx.settings.final_model)?.name ?? "the high-accuracy model";
 
   return (
     <div className="page meeting">
-      <header className="meeting-header">
-        <div className="meeting-heading">
-          <input
-            className="title-input"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            onBlur={saveTitle}
-            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-            aria-label="Meeting title"
-          />
-          <div className="meeting-facts muted">
-            <span>
-              {dayLabel(m.created_at)}, {timeLabel(m.created_at)}
-            </span>
-            <span>{duration(m.duration_sec)}</span>
-            {speakers.length > 0 && <span>{speakers.length} speakers</span>}
+      <header className="page-header">
+        <div className="title-block">
+          <EditableTitle value={m.title} onSave={rename} />
+          <div className="facts">
+            <span>{dateTimeLabel(m.created_at)}</span>
+            {m.duration_sec > 0 && <span>{duration(m.duration_sec)}</span>}
+            {speakers.length > 0 && <span>{speakers.length === 1 ? "1 speaker" : `${speakers.length} speakers`}</span>}
             {m.language && <span>{m.language.toUpperCase()}</span>}
             {m.model && <span title="Transcription model">{ctx.models.find((x) => x.id === m.model)?.name ?? m.model}</span>}
-            {m.transcript_kind === "live" && !processing && <span className="pill">live transcript</span>}
+            {m.transcript_kind === "live" && !processing && <span className="live-tag">Live transcript only</span>}
           </div>
         </div>
-        <div className="meeting-actions">
-          <div className="dropdown">
-            <button className="btn" onClick={() => setExportOpen((o) => !o)} disabled={detail.segments.length === 0}>
-              <Icon name="download" /> Export
-            </button>
-            {exportOpen && (
-              <div className="dropdown-menu" onMouseLeave={() => setExportOpen(false)}>
-                {EXPORTS.map((x) => (
-                  <button key={x.format} onClick={() => doExport(x.format)}>
-                    {x.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <button
-            className="btn icon-only"
-            title={m.audio_path ? "Transcribe again with the high-accuracy model" : "The audio of this meeting was not kept, so it can't be transcribed again"}
-            onClick={retranscribe} disabled={processing || !m.audio_path || ctx.recordingId === m.id}>
-            <Icon name="refresh" />
-          </button>
-          {m.audio_path && (
-            <button className="btn icon-only" title="Show audio file" onClick={() => revealItemInDir(m.audio_path!)}>
-              <Icon name="folder" />
-            </button>
-          )}
-          <button className="btn icon-only danger-ghost" title="Delete meeting" onClick={remove}>
-            <Icon name="trash" />
-          </button>
+        <div className="header-actions">
+          <MenuButton
+            className="btn"
+            label="Export"
+            disabled={detail.segments.length === 0}
+            items={EXPORTS.map((x) => ({ label: x.label, onSelect: () => doExport(x.format) }))}
+          >
+            <Icon name="download" /> Export
+          </MenuButton>
+          <MenuButton
+            className="btn icon"
+            label="More actions"
+            items={[
+              {
+                label: "Transcribe again",
+                icon: "refresh",
+                disabled: processing || !m.audio_path || recordingThis || ctx.updates.installing,
+                title: !m.audio_path
+                  ? "The audio of this meeting wasn’t kept, so it can’t be transcribed again"
+                  : ctx.updates.installing
+                    ? INSTALLING_HINT
+                    : undefined,
+                onSelect: retranscribe,
+              },
+              ...(m.audio_path
+                ? [{ label: "Show audio file", icon: "folder", onSelect: () => revealItemInDir(m.audio_path!) }]
+                : []),
+              "separator" as const,
+              { label: "Delete meeting…", icon: "trash", danger: true, disabled: recordingThis, onSelect: remove },
+            ]}
+          >
+            <Icon name="more" />
+          </MenuButton>
         </div>
       </header>
 
       {processing && (
-        <div className="banner">
-          <div className="spinner" />
+        <div className="notice" role="status">
           <div className="grow">
-            <strong>{progress ? STAGES[progress.stage] : "Waiting to process"}…</strong>
-            <span className="muted">
-              {" "}
-              Improving the transcript with {ctx.models.find((x) => x.id === ctx.settings.final_model)?.name ?? "the final model"}
-              {ctx.settings.diarization ? " and labelling speakers" : ""}. The live transcript is shown meanwhile.
-            </span>
-            {progress && (
-              <div className="progress">
-                <div style={{ width: `${Math.round(progress.progress * 100)}%` }} />
-              </div>
-            )}
+            <strong>{progress ? STAGES[progress.stage] : "Waiting to transcribe"}…</strong>
+            <p className="notice-sub">
+              Transcribing the whole recording again with {finalModel}
+              {ctx.settings.diarization ? " and working out who said what" : ""}. The live transcript is shown until then.
+            </p>
+            <div className="progress">
+              <div style={{ width: `${Math.round((progress?.progress ?? 0) * 100)}%` }} />
+            </div>
           </div>
         </div>
       )}
       {m.status === "error" && m.error && (
-        <div className="banner banner-error">
-          <span>
-            <strong>Processing failed:</strong> {m.error}
-          </span>
-          <button className="btn" onClick={retranscribe}>
-            Try again
-          </button>
+        <div className="notice error">
+          <Icon name="alert" />
+          <div className="grow">
+            <strong>Transcription failed</strong>
+            <p className="notice-sub">{m.error}</p>
+          </div>
+          {m.audio_path && (
+            <button
+              className="btn"
+              onClick={retranscribe}
+              disabled={ctx.updates.installing}
+              title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+            >
+              Try again
+            </button>
+          )}
         </div>
       )}
 
@@ -281,8 +289,8 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
 
       <div className="tabs" role="tablist">
         {(["summary", "transcript", "notes", "chat"] as Tab[]).map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t} className={cx(tab === t && "active")} onClick={() => setTab(t)}>
-            {t === "summary" ? "Summary" : t === "transcript" ? `Transcript` : t === "notes" ? "Notes" : "Ask AI"}
+          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
+            {t === "summary" ? "Summary" : t === "transcript" ? "Transcript" : t === "notes" ? "Notes" : "Ask"}
           </button>
         ))}
       </div>
@@ -308,20 +316,35 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
             activeIdx={activeIdx}
             onSeek={seekTo}
             onChanged={load}
+            hasAudio={!!m.audio_path}
             // The final pass replaces every segment, so edits made before it finishes would be lost.
-            locked={processing || ctx.recordingId === m.id}
+            locked={processing || recordingThis}
           />
         )}
         {tab === "notes" && (
           <textarea
             className="notes-editor"
             value={notes}
+            aria-label="Your notes"
             onChange={(e) => onNotes(e.target.value)}
-            placeholder="Your notes for this meeting (Markdown). The AI summary treats them as authoritative."
+            placeholder="Your notes for this meeting, in Markdown. The summary treats them as fact."
           />
         )}
         {tab === "chat" && <AskView ctx={ctx} meetingId={m.id} embedded />}
       </div>
+    </div>
+  );
+}
+
+function MeetingSkeleton() {
+  return (
+    <div className="page" aria-busy="true">
+      <div className="skeleton" style={{ height: 30, width: "42%" }} />
+      <div className="skeleton" style={{ height: 14, width: "28%", marginTop: 12 }} />
+      <div className="skeleton" style={{ height: 1, marginTop: 40 }} />
+      {[92, 78, 85, 60].map((w, i) => (
+        <div key={i} className="skeleton" style={{ height: 14, width: `${w}%`, marginTop: 22 }} />
+      ))}
     </div>
   );
 }
@@ -338,24 +361,34 @@ function SummaryTab(props: {
   const { ctx, markdown, streaming, stage, model, hasTranscript, onGenerate } = props;
   if (!ctx.settings.llm.enabled) {
     return (
-      <div className="empty-state">
-        <p>AI summaries are turned off.</p>
+      <div className="empty">
+        <strong>Summaries are off</strong>
+        <p>
+          OpenMind writes summaries and action items with a language model running on this computer, such as Ollama or
+          LM Studio. Turn it on in Settings once one is installed.
+        </p>
         <button className="btn" onClick={() => ctx.navigate({ kind: "settings", section: "ai" })}>
-          Set up a local LLM
+          Set up summaries
         </button>
       </div>
     );
   }
   if (!markdown && !streaming) {
     return (
-      <div className="empty-state">
-        <p>No summary yet.</p>
-        <p className="muted small">
-          Uses {ctx.settings.llm.model} at {ctx.settings.llm.base_url}. Nothing leaves your computer unless you point
-          this at a hosted service.
+      <div className="empty">
+        <strong>No summary yet</strong>
+        <p>
+          {hasTranscript
+            ? `${ctx.settings.llm.model} at ${ctx.settings.llm.base_url} reads the transcript and your notes and writes the key points, decisions and action items.`
+            : "A summary can be written once there is a transcript."}
         </p>
-        <button className="btn primary" onClick={onGenerate} disabled={!hasTranscript}>
-          <Icon name="sparkle" /> Generate summary
+        <button
+          className="btn primary"
+          onClick={onGenerate}
+          disabled={!hasTranscript || ctx.updates.installing}
+          title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+        >
+          Write summary
         </button>
       </div>
     );
@@ -363,18 +396,34 @@ function SummaryTab(props: {
   return (
     <div className="summary">
       {stage && <p className="muted">{stage}</p>}
-      {streaming && !markdown && !stage && <p className="muted">Thinking…</p>}
-      <div className="markdown">
+      {streaming && !markdown && !stage && (
+        <div aria-busy="true">
+          {[70, 88, 64].map((w, i) => (
+            <div key={i} className="skeleton" style={{ height: 14, width: `${w}%`, maxWidth: "60ch", marginTop: i ? 14 : 4 }} />
+          ))}
+        </div>
+      )}
+      <div className="prose">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown ?? ""}</ReactMarkdown>
       </div>
       {!streaming && (
-        <div className="summary-footer muted small">
-          {model && <span>Generated by {model}</span>}
-          <button className="btn small" onClick={() => navigator.clipboard.writeText(markdown ?? "")}>
+        <div className="summary-foot">
+          <span className="grow">{model && `Written by ${model}`}</span>
+          <button
+            className="btn small"
+            onClick={() =>
+              navigator.clipboard.writeText(markdown ?? "").then(() => ctx.toast("Summary copied.", "success"))
+            }
+          >
             <Icon name="copy" /> Copy
           </button>
-          <button className="btn small" onClick={onGenerate}>
-            <Icon name="refresh" /> Regenerate
+          <button
+            className="btn small"
+            onClick={onGenerate}
+            disabled={ctx.updates.installing}
+            title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+          >
+            <Icon name="refresh" /> Write again
           </button>
         </div>
       )}
@@ -390,9 +439,10 @@ function TranscriptTab(props: {
   activeIdx: number;
   onSeek: (t: number) => void;
   onChanged: () => void;
+  hasAudio: boolean;
   locked: boolean;
 }) {
-  const { ctx, meetingId, segments, speakers, activeIdx, onSeek, onChanged, locked } = props;
+  const { ctx, meetingId, segments, speakers, activeIdx, onSeek, onChanged, hasAudio, locked } = props;
   const [renaming, setRenaming] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
@@ -408,10 +458,18 @@ function TranscriptTab(props: {
   }, [locked]);
 
   useEffect(() => {
-    if (follow && activeIdx >= 0) document.getElementById(`seg-${segments[activeIdx].id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (follow && activeIdx >= 0)
+      document.getElementById(`seg-${segments[activeIdx].id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [activeIdx, follow, segments]);
 
-  if (segments.length === 0) return <div className="empty-state">No speech was transcribed.</div>;
+  if (segments.length === 0) {
+    return (
+      <div className="empty">
+        <strong>No speech was transcribed</strong>
+        <p>The recording may have been silent, or the microphone muted.</p>
+      </div>
+    );
+  }
 
   const rename = async (from: string) => {
     const to = newName.trim();
@@ -435,19 +493,22 @@ function TranscriptTab(props: {
       ctx.toast(errorText(e), "error");
     }
   };
-  const lockedTitle = "Editing is available once the high-accuracy pass has finished";
+  const lockedTitle = "You can edit once the high-accuracy transcript is ready";
 
   return (
     <div className="transcript">
-      {speakers.length > 0 && (
+      {(speakers.length > 0 || hasAudio) && (
         <div className="speaker-bar">
+          {speakers.length > 0 && <span className="label">Speakers</span>}
           {speakers.map((s) =>
             renaming === s ? (
               <input
                 key={s}
-                className="speaker-input"
+                className="chip-input"
                 autoFocus
+                aria-label={`New name for ${speakerName(s)}`}
                 value={newName}
+                onFocus={(e) => e.currentTarget.select()}
                 onChange={(e) => setNewName(e.target.value)}
                 onBlur={() => rename(s)}
                 onKeyDown={(e) => {
@@ -458,9 +519,8 @@ function TranscriptTab(props: {
             ) : (
               <button
                 key={s}
-                className="speaker-chip"
-                style={{ borderColor: speakerColor(s) }}
-                title={locked ? lockedTitle : "Rename speaker everywhere in this meeting"}
+                className="chip"
+                title={locked ? lockedTitle : "Rename this speaker everywhere in the meeting"}
                 disabled={locked}
                 onClick={() => {
                   setRenaming(s);
@@ -469,29 +529,23 @@ function TranscriptTab(props: {
               >
                 <span className="dot" style={{ background: speakerColor(s) }} />
                 {speakerName(s)}
-                <Icon name="edit" size={12} />
+                {!locked && <Icon name="edit" size={12} />}
               </button>
             ),
           )}
-          <label className="follow-toggle muted small">
-            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow playback
-          </label>
+          {hasAudio && (
+            <label className="follow">
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow playback
+            </label>
+          )}
         </div>
       )}
       {segments.map((s, i) => {
-        const showSpeaker = i === 0 || segments[i - 1].speaker !== s.speaker;
+        const turn = i === 0 || segments[i - 1].speaker !== s.speaker;
         return (
-          <div
-            key={s.id}
-            id={`seg-${s.id}`}
-            className={cx("seg", i === activeIdx && "active", !showSpeaker && "cont")}
-          >
-            <button className="seg-time mono" onClick={() => onSeek(s.start)} title="Play from here">
-              <span id={`seg-at-${Math.floor(s.start)}`} />
-              {clock(s.start)}
-            </button>
-            <div className="seg-body">
-              {showSpeaker && s.speaker && (
+          <div key={s.id} id={`seg-${s.id}`} className={cx("seg", turn && i > 0 && "turn", i === activeIdx && "active")}>
+            <div className="seg-margin">
+              {turn && s.speaker && (
                 <SpeakerSelect
                   value={s.speaker}
                   options={speakers}
@@ -506,34 +560,44 @@ function TranscriptTab(props: {
                   }}
                 />
               )}
-              {editing === s.id ? (
-                <textarea
-                  className="seg-edit"
-                  autoFocus
-                  value={editText}
-                  onChange={(e) => setEditText(e.target.value)}
-                  onBlur={() => saveEdit(s)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      saveEdit(s);
-                    }
-                    if (e.key === "Escape") setEditing(null);
-                  }}
-                />
+              <span id={`seg-at-${Math.floor(s.start)}`} />
+              {hasAudio ? (
+                <button className="seg-time" onClick={() => onSeek(s.start)} title="Play from here">
+                  {clock(s.start)}
+                </button>
               ) : (
-                <p
-                  onDoubleClick={() => {
-                    if (locked) return;
-                    setEditing(s.id);
-                    setEditText(s.text);
-                  }}
-                  title={locked ? lockedTitle : "Double-click to correct"}
-                >
-                  {s.text}
-                </p>
+                <span className="seg-time">{clock(s.start)}</span>
               )}
             </div>
+            {editing === s.id ? (
+              <textarea
+                className="seg-edit"
+                autoFocus
+                aria-label="Correct this paragraph"
+                value={editText}
+                onChange={(e) => setEditText(e.target.value)}
+                onBlur={() => saveEdit(s)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    saveEdit(s);
+                  }
+                  if (e.key === "Escape") setEditing(null);
+                }}
+              />
+            ) : (
+              <p
+                className={cx("seg-text", !locked && "editable")}
+                onDoubleClick={() => {
+                  if (locked) return;
+                  setEditing(s.id);
+                  setEditText(s.text);
+                }}
+                title={locked ? lockedTitle : "Double-click to correct"}
+              >
+                {s.text}
+              </p>
+            )}
           </div>
         );
       })}
@@ -556,14 +620,18 @@ function SpeakerSelect({
   if (custom) {
     return (
       <input
-        className="speaker-input"
+        className="chip-input"
         autoFocus
-        placeholder="New speaker name"
+        placeholder="Name"
+        aria-label="Speaker name"
         onBlur={(e) => {
           setCustom(false);
           if (e.target.value.trim()) onChange(e.target.value.trim());
         }}
-        onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "Escape") setCustom(false);
+        }}
       />
     );
   }
@@ -573,7 +641,8 @@ function SpeakerSelect({
       style={{ color: speakerColor(value) }}
       value={value}
       disabled={disabled}
-      title={disabled ? "Editing is available once the high-accuracy pass has finished" : "Change the speaker of this paragraph"}
+      aria-label="Speaker"
+      title={disabled ? "You can edit once the high-accuracy transcript is ready" : "Who said this"}
       onChange={(e) => (e.target.value === "__new" ? setCustom(true) : onChange(e.target.value))}
     >
       {options.map((o) => (

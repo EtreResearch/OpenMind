@@ -264,6 +264,34 @@ pub async fn summarize(
     client.chat(&msgs, &mut on_token).await
 }
 
+/// A short descriptive name for a meeting, from its summary.
+pub async fn suggest_title(client: &LlmClient, summary: &str) -> Result<String> {
+    let msgs = [
+        Message::system("You name meetings. Reply with the name only."),
+        Message::user(format!(
+            "Name this meeting in 2 to 6 words, specific to what was discussed, in the language of the notes. \
+             No quotes, no date, no \"Meeting\" prefix, no final punctuation.\n\nNotes:\n{summary}"
+        )),
+    ];
+    let reply = client.chat(&msgs, |_| {}).await?;
+    clean_title(&reply).ok_or_else(|| anyhow!("the model did not reply with a usable name"))
+}
+
+/// The first line of a model's reply, stripped of Markdown and quotes; `None` if it does not look
+/// like a short name.
+pub fn clean_title(reply: &str) -> Option<String> {
+    let line = strip_think(reply).lines().map(str::trim).find(|l| !l.is_empty())?.to_string();
+    let line = line.trim_start_matches(['#', '-', '*', '>', ' ']);
+    let line = line.strip_prefix("Title:").or_else(|| line.strip_prefix("Name:")).unwrap_or(line);
+    let line = line.trim().trim_matches(['"', '\'', '*', '`', '“', '”', '‘', '’', '_']).trim();
+    let line = line.trim_end_matches(['.', '!', ';', ':']).trim();
+    let words = line.split_whitespace().count();
+    if line.is_empty() || words > 12 || line.chars().count() > 90 {
+        return None;
+    }
+    Some(line.to_string())
+}
+
 /// Answer a question about one meeting (or all meetings when `meeting_id` is `None`).
 pub async fn answer(
     client: &LlmClient,
@@ -355,6 +383,19 @@ mod tests {
         let mut lines = SseLines::default();
         assert!(lines.push(&data[..split]).is_empty());
         assert_eq!(lines.push(&data[split..]), ["data: {\"t\":\"café ünïcödé\"}\n"]);
+    }
+
+    #[test]
+    fn suggested_titles_are_cleaned() {
+        assert_eq!(clean_title("Q1 roadmap review").as_deref(), Some("Q1 roadmap review"));
+        assert_eq!(
+            clean_title("<think>x</think>\n\n**\"Hiring plan for Berlin.\"**").as_deref(),
+            Some("Hiring plan for Berlin")
+        );
+        assert_eq!(clean_title("# Title: Budget sync\nMore text").as_deref(), Some("Budget sync"));
+        assert_eq!(clean_title("“Design critique”").as_deref(), Some("Design critique"));
+        assert_eq!(clean_title("   "), None);
+        assert_eq!(clean_title(&"word ".repeat(20)), None, "a sentence is not a name");
     }
 
     #[test]

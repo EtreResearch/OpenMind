@@ -340,6 +340,8 @@ pub fn clear_chat(state: State<AppState>, meeting_id: Option<String>) -> CmdResu
 
 #[tauri::command]
 pub async fn ask(app: AppHandle, meeting_id: Option<String>, question: String) -> CmdResult<ChatMessage> {
+    // An update waits for the answer, which is saved only once complete.
+    let _working = crate::state::begin(&app, crate::state::Work::Answer).map_err(err)?;
     let state = app.state::<AppState>();
     let history: Vec<Message> = state
         .db

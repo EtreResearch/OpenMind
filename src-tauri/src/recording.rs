@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::state::{ActiveRecording, AppState};
+use crate::state::{ActiveRecording, AppState, Work, Working};
 
 #[derive(Clone, Serialize)]
 struct LivePayload {
@@ -438,15 +438,24 @@ fn spawn_final_pass(app: &AppHandle, meeting_id: String) {
                 let _guard = state.processing.lock();
                 run_final_pass(&app, &meeting_id)
             };
-            state.queued.lock().remove(&meeting_id);
+            let auto_summary = result.is_ok() && {
+                let s = state.settings();
+                s.llm.enabled && s.llm.auto_summarize
+            };
+            // Leave the queue and register the summary that follows in one step, so an update never
+            // finds this meeting idle in between.
+            let summary = {
+                let mut queued = state.queued.lock();
+                queued.remove(&meeting_id);
+                auto_summary.then(|| crate::state::begin_queued(&app, Work::Summary, &queued))
+            };
             match result {
-                Ok(()) => {
-                    let s = state.settings();
-                    if s.llm.enabled && s.llm.auto_summarize {
+                Ok(()) => match summary {
+                    Some(Ok(working)) => {
                         let app = app.clone();
                         let id = meeting_id.clone();
                         tauri::async_runtime::spawn(async move {
-                            if let Err(e) = summarize(&app, &id).await {
+                            if let Err(e) = write_summary(&app, &id, working).await {
                                 log::info!("auto-summary skipped: {e:#}");
                                 let _ = app.emit(
                                     "summary-error",
@@ -455,7 +464,9 @@ fn spawn_final_pass(app: &AppHandle, meeting_id: String) {
                             }
                         });
                     }
-                }
+                    Some(Err(e)) => log::info!("auto-summary skipped: {e:#}"),
+                    None => {}
+                },
                 Err(e) => {
                     log::error!("final pass failed for {meeting_id}: {e:#}");
                     // Keep the live transcript if there is one.
@@ -531,8 +542,15 @@ pub fn dir_size(dir: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Generate (or regenerate) the meeting summary, streaming tokens to the UI.
+/// Generate (or regenerate) the meeting summary, streaming tokens to the UI. An update waits for
+/// it, and it is refused while one is being installed.
 pub async fn summarize(app: &AppHandle, meeting_id: &str) -> Result<String> {
+    let working = crate::state::begin(app, Work::Summary)?;
+    write_summary(app, meeting_id, working).await
+}
+
+/// Write the summary, registered as work in progress until it and its title are saved.
+async fn write_summary(app: &AppHandle, meeting_id: &str, _working: Working) -> Result<String> {
     let state = app.state::<AppState>();
     let s = state.settings();
     let meeting = state.db.meeting(meeting_id)?;
@@ -606,7 +624,7 @@ pub fn recover(app: &AppHandle) {
 pub fn import_file(app: &AppHandle, path: &std::path::Path) -> Result<Meeting> {
     let state = app.state::<AppState>();
     // Until its final pass is queued, an update waits for this import or refuses it.
-    let _importing = state.begin_import()?;
+    let _working = crate::state::begin(app, Work::Import)?;
     let samples = openmind_core::audio::import::decode_file(path)?;
     if samples.is_empty() {
         bail!("no audio found in {}", path.display());

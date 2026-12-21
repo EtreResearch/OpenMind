@@ -77,8 +77,8 @@ fn busy(state: &AppState, queued: &HashSet<String>) -> Option<&'static str> {
     if state.is_recording() || state.stopping.lock().is_some() {
         return Some("Finish the recording first: installing the update restarts OpenMind.");
     }
-    if state.is_importing() {
-        return Some("OpenMind is still importing a file. Install the update once it has finished.");
+    if let Some(work) = state.working() {
+        return Some(work.busy_reason());
     }
     if !queued.is_empty() {
         return Some("OpenMind is still transcribing a meeting. Install the update once it has finished.");
@@ -87,17 +87,17 @@ fn busy(state: &AppState, queued: &HashSet<String>) -> Option<&'static str> {
 }
 
 /// OpenMind belongs to the update from the moment the user agrees until it restarts: recordings
-/// (from the window, the tray or the calendar), imports and new transcriptions refuse to begin.
+/// (from the window, the tray or the calendar), imports, transcriptions, summaries and answers
+/// refuse to begin.
 /// Dropping the claim (the download or the install failed) gives the app back.
 struct Claim(AppHandle);
 
 impl Claim {
     fn take(app: &AppHandle) -> Result<Self> {
         let state = app.state::<AppState>();
-        // Recordings start and stop holding `starting`; imports and new transcriptions register
-        // under `queued` (`AppState::begin_import`, `recording::transcribe_again`). Holding both,
-        // no recording, import or transcription can begin between this check and the claim, nor
-        // once the claim is held.
+        // Recordings start and stop holding `starting`; transcriptions, imports, summaries and
+        // answers register under `queued` (`recording::transcribe_again`, `state::begin`). Holding
+        // both, none of them can begin between this check and the claim, nor once it is held.
         let Some(_starting) = state.starting.try_lock() else {
             bail!("A recording is starting or stopping. Try again in a moment.");
         };

@@ -382,7 +382,12 @@ function SummaryTab(props: {
             ? `${ctx.settings.llm.model} at ${ctx.settings.llm.base_url} reads the transcript and your notes and writes the key points, decisions and action items.`
             : "A summary can be written once there is a transcript."}
         </p>
-        <button className="btn primary" onClick={onGenerate} disabled={!hasTranscript}>
+        <button
+          className="btn primary"
+          onClick={onGenerate}
+          disabled={!hasTranscript || ctx.updates.installing}
+          title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+        >
           Write summary
         </button>
       </div>
@@ -412,7 +417,12 @@ function SummaryTab(props: {
           >
             <Icon name="copy" /> Copy
           </button>
-          <button className="btn small" onClick={onGenerate}>
+          <button
+            className="btn small"
+            onClick={onGenerate}
+            disabled={ctx.updates.installing}
+            title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+          >
             <Icon name="refresh" /> Write again
           </button>
         </div>

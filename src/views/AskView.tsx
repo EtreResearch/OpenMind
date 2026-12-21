@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import type { AppContext } from "../App";
 import { api, errorText, type ChatMessage } from "../api";
 import { Icon } from "../components/Icon";
+import { INSTALLING_HINT } from "../components/Updates";
 import { cx, useEvent } from "../util";
 
 const GLOBAL_PROMPTS = [
@@ -39,7 +40,7 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
 
   const send = async (q: string) => {
     const question = q.trim();
-    if (!question || pending !== null) return;
+    if (!question || pending !== null || ctx.updates.installing) return;
     setInput("");
     setMessages((m) => [
       ...m,
@@ -51,6 +52,8 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
       setMessages(await api.getChat(meetingId));
     } catch (e) {
       ctx.toast(errorText(e), "error");
+      // Show what was saved: a refused question was not.
+      api.getChat(meetingId).then(setMessages).catch(() => {});
     } finally {
       setPending(null);
     }
@@ -105,7 +108,13 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
           <div className="suggestions">
             <p>Try asking</p>
             {prompts.map((p) => (
-              <button key={p} className="btn" onClick={() => send(p)}>
+              <button
+                key={p}
+                className="btn"
+                onClick={() => send(p)}
+                disabled={ctx.updates.installing}
+                title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+              >
                 {p}
               </button>
             ))}
@@ -157,7 +166,12 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
             }
           }}
         />
-        <button className="btn primary icon" disabled={!input.trim() || pending !== null} title="Ask" aria-label="Ask">
+        <button
+          className="btn primary icon"
+          disabled={!input.trim() || pending !== null || ctx.updates.installing}
+          title={ctx.updates.installing ? INSTALLING_HINT : "Ask"}
+          aria-label="Ask"
+        >
           <Icon name="send" />
         </button>
         {embedded && messages.length > 0 && (

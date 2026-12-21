@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AppContext } from "../App";
 import { api, errorText, type Segment } from "../api";
 import { Icon } from "../components/Icon";
+import { EditableTitle } from "../components/Rename";
 import { clock, cx, speakerColor, speakerName, useEvent } from "../util";
 
 type LiveSegment = Omit<Segment, "id">;
@@ -13,7 +14,7 @@ function meter(rms: number) {
 }
 
 export default function RecordingView({ ctx, meetingId }: { ctx: AppContext; meetingId: string }) {
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [segments, setSegments] = useState<LiveSegment[]>([]);
   const [partial, setPartial] = useState<{ start: number; text: string } | null>(null);
@@ -43,13 +44,22 @@ export default function RecordingView({ ctx, meetingId }: { ctx: AppContext; mee
     }
   });
   useEvent("levels", setLevels);
+  // Renamed from the sidebar.
+  useEvent("meeting-updated", (id) => id === meetingId && api.getMeeting(id).then((d) => setTitle(d.meeting.title)));
 
   useEffect(() => {
     if (follow && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   }, [segments, partial, follow]);
 
-  const saveTitle = () => {
-    if (title.trim()) api.renameMeeting(meetingId, title.trim()).then(() => ctx.reloadMeetings());
+  const rename = async (name: string) => {
+    try {
+      await api.renameMeeting(meetingId, name);
+      setTitle(name);
+      ctx.reloadMeetings();
+    } catch (e) {
+      ctx.toast(errorText(e), "error");
+      throw e;
+    }
   };
   const onNotes = (v: string) => {
     setNotes(v);
@@ -70,87 +80,95 @@ export default function RecordingView({ ctx, meetingId }: { ctx: AppContext; mee
     await ctx.stopRecording();
   };
 
+  const finalModel = ctx.models.find((m) => m.id === ctx.settings.final_model)?.name ?? ctx.settings.final_model;
+
   return (
-    <div className="page recording">
-      <header className="rec-header">
-        <input
-          className="title-input"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={saveTitle}
-          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-          aria-label="Meeting title"
-        />
-        <div className="rec-controls">
-          <span className={cx("rec-status", levels.paused && "paused")}>
-            <span className="rec-dot" />
-            {levels.paused ? "Paused" : "Recording"} · <span className="mono">{clock(levels.elapsed)}</span>
-          </span>
-          <div className="meters" title="Input levels">
+    <div className="recording-page">
+      <header className="recording-head">
+        <div className="title-block">
+          {title === null ? <div className="skeleton" style={{ height: 30, width: 320 }} /> : <EditableTitle value={title} onSave={rename} />}
+        </div>
+        <div className="recorder">
+          <div className={cx("counter", levels.paused && "paused")}>
+            <span className={cx("lamp", levels.paused ? "paused" : "on")} />
+            <span className="state">{levels.paused ? "PAUSED" : "REC"}</span>
+            <time aria-label="Recording time">{clock(levels.elapsed)}</time>
+          </div>
+          <div className="meters" aria-label="Input levels">
             <Meter label="Mic" value={meter(levels.mic)} />
             {ctx.settings.capture_system_audio && <Meter label="System" value={meter(levels.system)} />}
           </div>
-          <button className="btn" onClick={togglePause}>
-            <Icon name={levels.paused ? "play" : "pause"} /> {levels.paused ? "Resume" : "Pause"}
-          </button>
-          <button className="btn danger" onClick={stop}>
-            <Icon name="stop" /> Stop
-          </button>
+          <div className="controls">
+            <button className="btn" onClick={togglePause}>
+              <Icon name={levels.paused ? "play" : "pause"} /> {levels.paused ? "Resume" : "Pause"}
+            </button>
+            <button className="btn stop" onClick={stop}>
+              <Icon name="stop" size={14} /> Stop
+            </button>
+          </div>
         </div>
       </header>
 
-      <div className="rec-body">
+      <div className="recording-body">
         <div
-          className="transcript live"
+          className="live-transcript"
           ref={scroller}
+          aria-live="off"
           onScroll={(e) => {
             const el = e.currentTarget;
             setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 60);
           }}
         >
           {segments.length === 0 && !partial && (
-            <div className="empty-state">
-              <p>Listening… the transcript appears here as people speak.</p>
-              <p className="muted small">
-                When you stop, OpenMind re-transcribes the whole recording with{" "}
-                {ctx.models.find((m) => m.id === ctx.settings.final_model)?.name ?? ctx.settings.final_model}
-                {ctx.settings.diarization ? " and labels speakers" : ""}.
+            <div className="empty">
+              <strong>Listening</strong>
+              <p>The transcript appears here as people speak.</p>
+              <p className="small">
+                When you stop, OpenMind transcribes the whole recording again with {finalModel}
+                {ctx.settings.diarization ? " and works out who said what" : ""}
+                {ctx.settings.detection.auto_stop ? ". It stops by itself when the call ends." : "."}
               </p>
             </div>
           )}
-          {segments.map((s, i) => (
-            <div className="seg" key={`${s.start}-${i}`}>
-              <span className="seg-time mono">{clock(s.start)}</span>
-              <div className="seg-body">
-                {s.speaker && (
-                  <span className="seg-speaker" style={{ color: speakerColor(s.speaker) }}>
-                    {speakerName(s.speaker)}
-                  </span>
-                )}
-                <p>{s.text}</p>
+          <div className="transcript">
+            {segments.map((s, i) => {
+              const turn = i === 0 || segments[i - 1].speaker !== s.speaker;
+              return (
+                <div className={cx("seg", turn && i > 0 && "turn")} key={`${s.start}-${i}`}>
+                  <div className="seg-margin">
+                    {turn && s.speaker && (
+                      <span className="seg-speaker" style={{ color: speakerColor(s.speaker) }}>
+                        {speakerName(s.speaker)}
+                      </span>
+                    )}
+                    <span className="seg-time">{clock(s.start)}</span>
+                  </div>
+                  <p className="seg-text">{s.text}</p>
+                </div>
+              );
+            })}
+            {partial && (
+              <div className="seg partial">
+                <div className="seg-margin">
+                  <span className="seg-time">{clock(partial.start)}</span>
+                </div>
+                <p className="seg-text">{partial.text}</p>
               </div>
-            </div>
-          ))}
-          {partial && (
-            <div className="seg partial">
-              <span className="seg-time mono">{clock(partial.start)}</span>
-              <div className="seg-body">
-                <p>{partial.text}</p>
-              </div>
-            </div>
-          )}
+            )}
+          </div>
           {!follow && (
-            <button className="jump-latest" onClick={() => setFollow(true)}>
+            <button className="btn small jump-latest" onClick={() => setFollow(true)}>
               Jump to latest
             </button>
           )}
         </div>
         <aside className="notes-pane">
-          <h3>Notes</h3>
+          <h2>Your notes</h2>
           <textarea
             value={notes}
             onChange={(e) => onNotes(e.target.value)}
-            placeholder="Type your own notes. They are saved with the meeting and given to the AI summary."
+            placeholder="Decisions, names, anything to remember. Saved with the meeting, and the summary treats them as fact."
+            aria-label="Your notes"
           />
         </aside>
       </div>
@@ -162,7 +180,7 @@ function Meter({ label, value }: { label: string; value: number }) {
   return (
     <div className="meter">
       <span>{label}</span>
-      <div className="meter-track">
+      <div className="meter-track" role="meter" aria-label={`${label} level`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}>
         <div className="meter-fill" style={{ width: `${Math.round(value * 100)}%` }} />
       </div>
     </div>

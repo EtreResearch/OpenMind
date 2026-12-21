@@ -64,10 +64,19 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
   if (!ctx.settings.llm.enabled) {
     return (
       <div className={cx(!embedded && "page")}>
-        <div className="empty-state">
-          <p>Chat needs a language model. OpenMind works with Ollama, LM Studio, llama.cpp or any OpenAI-compatible API.</p>
+        {!embedded && (
+          <header className="page-header">
+            <h1 className="page-title">Ask your meetings</h1>
+          </header>
+        )}
+        <div className="empty">
+          <strong>Chat needs a language model</strong>
+          <p>
+            Questions are answered from your transcripts by a model such as Ollama or LM Studio running on this computer,
+            or any OpenAI-compatible service you choose.
+          </p>
           <button className="btn" onClick={() => ctx.navigate({ kind: "settings", section: "ai" })}>
-            Set up AI
+            Set up summaries and chat
           </button>
         </div>
       </div>
@@ -79,45 +88,44 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
   return (
     <div className={cx("chat", !embedded && "page")}>
       {!embedded && (
-        <header className="page-header row">
+        <header className="page-header">
           <div>
-            <h1>Ask your meetings</h1>
-            <p className="muted">Answers come from your transcripts, found with full-text search, and cite the meeting.</p>
+            <h1 className="page-title">Ask your meetings</h1>
+            <p className="page-sub">Answers come from your transcripts and name the meeting they come from.</p>
           </div>
           {messages.length > 0 && (
             <button className="btn" onClick={clear}>
-              Clear
+              Clear conversation
             </button>
           )}
         </header>
       )}
-      <div className="chat-log">
+      <div className="chat-log" aria-live="polite">
         {messages.length === 0 && pending === null && (
           <div className="suggestions">
+            <p>Try asking</p>
             {prompts.map((p) => (
-              <button key={p} className="suggestion" onClick={() => send(p)}>
+              <button key={p} className="btn" onClick={() => send(p)}>
                 {p}
               </button>
             ))}
           </div>
         )}
-        {messages.map((m) => (
-          <div key={m.id} className={cx("bubble", m.role)}>
-            {m.role === "assistant" ? (
-              <div className="markdown">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
-              </div>
-            ) : (
-              m.content
-            )}
-          </div>
-        ))}
+        {messages.map((m) =>
+          m.role === "assistant" ? (
+            <div key={m.id} className="msg-assistant prose">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+            </div>
+          ) : (
+            <div key={m.id} className="msg-user">
+              {m.content}
+            </div>
+          ),
+        )}
         {pending !== null && (
-          <div className="bubble assistant">
+          <div className="msg-assistant prose">
             {pending ? (
-              <div className="markdown">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{pending}</ReactMarkdown>
-              </div>
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{pending}</ReactMarkdown>
             ) : (
               <span className="typing">
                 <i />
@@ -130,7 +138,7 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
         <div ref={bottom} />
       </div>
       <form
-        className="chat-input"
+        className="composer"
         onSubmit={(e) => {
           e.preventDefault();
           send(input);
@@ -138,6 +146,7 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
       >
         <textarea
           rows={1}
+          aria-label="Question"
           value={input}
           placeholder={meetingId ? "Ask about this meeting…" : "Ask anything about your meetings…"}
           onChange={(e) => setInput(e.target.value)}
@@ -148,11 +157,11 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
             }
           }}
         />
-        <button className="btn primary icon-only" disabled={!input.trim() || pending !== null} title="Send">
+        <button className="btn primary icon" disabled={!input.trim() || pending !== null} title="Ask" aria-label="Ask">
           <Icon name="send" />
         </button>
         {embedded && messages.length > 0 && (
-          <button type="button" className="btn icon-only" title="Clear conversation" onClick={clear}>
+          <button type="button" className="btn icon" title="Clear conversation" aria-label="Clear conversation" onClick={clear}>
             <Icon name="trash" />
           </button>
         )}

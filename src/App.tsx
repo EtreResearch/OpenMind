@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, errorText, type Meeting, type ModelStatus, type Settings } from "./api";
+import { api, errorText, type AutoStopEvent, type Meeting, type ModelStatus, type Settings } from "./api";
 import { cx, useEvent } from "./util";
 import Sidebar from "./components/Sidebar";
 import Toasts, { type Toast } from "./components/Toasts";
+import { AutoStopBanner, autoStopReason } from "./components/AutoStop";
+import { useUpdates, type Updates } from "./components/Updates";
 import Home from "./views/Home";
 import RecordingView from "./views/RecordingView";
 import MeetingView from "./views/MeetingView";
@@ -27,10 +29,12 @@ export interface AppContext {
   meetings: Meeting[];
   reloadMeetings: () => Promise<void>;
   recordingId: string | null;
-  startRecording: (title?: string) => Promise<void>;
+  /** `eventEnd`: end of the calendar event being recorded, so recording can stop with it. */
+  startRecording: (title?: string, eventEnd?: string) => Promise<void>;
   stopRecording: () => Promise<void>;
   navigate: (r: Route) => void;
   toast: (text: string, kind?: Toast["kind"]) => void;
+  updates: Updates;
 }
 
 export default function App() {
@@ -41,6 +45,8 @@ export default function App() {
   const [route, setRoute] = useState<Route>({ kind: "home" });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [busy, setBusy] = useState(false);
+  const [autoStop, setAutoStop] = useState<AutoStopEvent | null>(null);
+  const updates = useUpdates();
 
   const toast = useCallback((text: string, kind: Toast["kind"] = "info") => {
     const id = Math.random();
@@ -67,20 +73,17 @@ export default function App() {
     })();
   }, [reloadModels, reloadMeetings, toast]);
 
-  const saveSettings = useCallback(
-    async (s: Settings) => {
-      await api.saveSettings(s);
-      setSettings(s);
-    },
-    [],
-  );
+  const saveSettings = useCallback(async (s: Settings) => {
+    await api.saveSettings(s);
+    setSettings(s);
+  }, []);
 
   const startRecording = useCallback(
-    async (title?: string) => {
+    async (title?: string, eventEnd?: string) => {
       if (busy) return;
       setBusy(true);
       try {
-        const m = await api.startRecording(title);
+        const m = await api.startRecording(title, eventEnd);
         setRecordingId(m.id);
         setRoute({ kind: "recording", id: m.id });
         reloadMeetings();
@@ -99,6 +102,7 @@ export default function App() {
     try {
       const m = await api.stopRecording();
       setRecordingId(null);
+      setAutoStop(null);
       setRoute({ kind: "meeting", id: m.id });
       reloadMeetings();
     } catch (e) {
@@ -108,10 +112,11 @@ export default function App() {
     }
   }, [busy, reloadMeetings, toast]);
 
-  // Recording can also be started/stopped from the tray or by calendar auto-start.
+  // Recording can also be started and stopped from the tray, by calendar auto-start and by auto-stop.
   useEvent("recording-state", async (on) => {
     const status = on ? await api.recordingStatus() : null;
     setRecordingId(status?.meeting_id ?? null);
+    if (!on) setAutoStop(null);
     reloadMeetings();
   });
   useEvent("navigate-meeting", (id) => {
@@ -127,10 +132,24 @@ export default function App() {
   useEvent("app-error", (msg) => toast(msg, "error"));
   useEvent("recording-warning", (msg) => toast(`${msg}. Recording continues without it.`, "error"));
   useEvent("summary-error", (e) => toast(`Summary failed: ${e.message}`, "error"));
-  useEvent("meeting-detected", (d) =>
-    toast(`${d.app} call detected. Press Record to transcribe it.`, "info"),
-  );
+  useEvent("meeting-detected", (d) => toast(`${d.app} call detected. Press New recording to transcribe it.`, "info"));
   useEvent("calendar-reminder", (e) => toast(`“${e.title}” is starting.`, "info"));
+  useEvent("auto-stop", setAutoStop);
+  useEvent("auto-stop-cancelled", () => setAutoStop(null));
+  useEvent("auto-stopped", (e) => {
+    setAutoStop(null);
+    const minutes = settings?.detection.stop_after_silence_minutes ?? 5;
+    toast(`${autoStopReason(e, minutes)}, so the recording was stopped.`, "info");
+  });
+
+  const keepRecording = async () => {
+    setAutoStop(null);
+    try {
+      await api.keepRecording();
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  };
 
   const ctx = useMemo<AppContext | null>(
     () =>
@@ -146,17 +165,12 @@ export default function App() {
         stopRecording,
         navigate: setRoute,
         toast,
+        updates,
       },
-    [settings, saveSettings, models, reloadModels, meetings, reloadMeetings, recordingId, startRecording, stopRecording, toast],
+    [settings, saveSettings, models, reloadModels, meetings, reloadMeetings, recordingId, startRecording, stopRecording, toast, updates],
   );
 
-  if (!ctx) {
-    return (
-      <div className="splash">
-        <div className="logo-mark" />
-      </div>
-    );
-  }
+  if (!ctx) return <div className="splash">OpenMind</div>;
 
   if (!ctx.settings.onboarded) {
     return (
@@ -196,8 +210,18 @@ export default function App() {
 
   return (
     <div className={cx("app", busy && "busy")}>
-      <Sidebar ctx={ctx} route={route} />
-      <main className="main">{view}</main>
+      <Sidebar ctx={ctx} route={route} updates={updates} />
+      <main className="main">
+        {autoStop && autoStop.meeting_id === recordingId && (
+          <AutoStopBanner
+            event={autoStop}
+            silenceMinutes={ctx.settings.detection.stop_after_silence_minutes}
+            onKeep={keepRecording}
+            onStop={stopRecording}
+          />
+        )}
+        <div className="main-scroll">{view}</div>
+      </main>
       <Toasts toasts={toasts} />
     </div>
   );

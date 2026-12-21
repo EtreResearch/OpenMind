@@ -159,5 +159,6 @@ OpenMind is MIT licensed. Models are downloaded at runtime and keep their own li
 Parakeet TDT v2/v3 (CC-BY-4.0), Parakeet Unified EN (NVIDIA Open Model License), Whisper (MIT),
 Silero VAD (MIT), pyannote segmentation 3.0 (MIT), WeSpeaker (Apache-2.0). Speech inference uses
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+The interface is set in IBM Plex Sans and IBM Plex Mono (SIL Open Font License), bundled with the app.
 
 OpenMind is an independent project and is not affiliated with TwinMind.

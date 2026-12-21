@@ -7,6 +7,8 @@ export type MeetingStatus = "recording" | "processing" | "ready" | "error";
 export interface Meeting {
   id: string;
   title: string;
+  /** Still the default "Meeting <date>" name, which the AI replaces after the summary. */
+  title_auto: boolean;
   created_at: string;
   duration_sec: number;
   status: MeetingStatus;
@@ -104,6 +106,10 @@ export interface DetectionSettings {
   calendar_urls: string[];
   remind_minutes_before: number;
   auto_start_calendar: boolean;
+  /** Stop recording when the call ends, the calendar event is over, or after long silence. */
+  auto_stop: boolean;
+  /** With auto_stop: minutes without speech before stopping; 0 = never for silence. */
+  stop_after_silence_minutes: number;
 }
 
 export interface Settings {
@@ -122,6 +128,8 @@ export interface Settings {
   vocabulary: string[];
   llm: LlmSettings;
   detection: DetectionSettings;
+  /** Look for new versions on GitHub and offer them. */
+  check_updates: boolean;
   onboarded: boolean;
 }
 
@@ -148,6 +156,30 @@ export interface CalendarEvent {
   url: string | null;
 }
 
+/** A newer version of OpenMind, from the latest GitHub release. */
+export interface UpdateInfo {
+  version: string;
+  current_version: string;
+  /** What changed (Markdown list). */
+  notes: string | null;
+  /** RFC 3339. */
+  date: string | null;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}
+
+/** The meeting being recorded seems over; recording stops in `seconds` unless kept going. */
+export interface AutoStopEvent {
+  meeting_id: string;
+  reason: "call_ended" | "event_ended" | "silence";
+  /** The call app whose call ended ("Zoom", "Browser"…). */
+  app: string | null;
+  seconds: number;
+}
+
 export type ExportFormat = "md" | "txt" | "srt" | "vtt" | "json" | "docx";
 
 /** Audio kept for finished meetings. */
@@ -164,7 +196,11 @@ export const api = {
   deleteModel: (id: string) => invoke<void>("delete_model", { id }),
   importModel: (id: string, folder: string) => invoke<void>("import_model", { id, folder }),
 
-  startRecording: (title?: string) => invoke<Meeting>("start_recording", { title: title ?? null }),
+  /** `eventEnd`: end of the calendar event being recorded (ISO 8601), so recording can stop with it. */
+  startRecording: (title?: string, eventEnd?: string) =>
+    invoke<Meeting>("start_recording", { title: title ?? null, eventEnd: eventEnd ?? null }),
+  /** Cancel the automatic stop that the end of the meeting started. */
+  keepRecording: () => invoke<void>("keep_recording"),
   stopRecording: () => invoke<Meeting>("stop_recording"),
   pauseRecording: (paused: boolean) => invoke<void>("pause_recording", { paused }),
   recordingStatus: () => invoke<RecordingStatus | null>("recording_status"),
@@ -193,6 +229,10 @@ export const api = {
   getChat: (meetingId: string | null) => invoke<ChatMessage[]>("get_chat", { meetingId }),
   clearChat: (meetingId: string | null) => invoke<void>("clear_chat", { meetingId }),
   ask: (meetingId: string | null, question: string) => invoke<ChatMessage>("ask", { meetingId, question }),
+
+  checkForUpdate: () => invoke<UpdateInfo | null>("check_for_update"),
+  /** Downloads, verifies and installs the update found by the last check, then restarts. */
+  installUpdate: () => invoke<void>("install_update"),
 
   upcomingEvents: () => invoke<CalendarEvent[]>("upcoming_events"),
   refreshCalendar: () => invoke<CalendarEvent[]>("refresh_calendar"),
@@ -253,6 +293,11 @@ export interface Events {
   "navigate-meeting": string;
   "app-error": string;
   "recording-warning": string;
+  "auto-stop": AutoStopEvent;
+  "auto-stop-cancelled": string;
+  "auto-stopped": AutoStopEvent;
+  "update-available": UpdateInfo;
+  "update-progress": UpdateProgress;
 }
 
 export function on<K extends keyof Events>(event: K, cb: (payload: Events[K]) => void): Promise<UnlistenFn> {

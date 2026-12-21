@@ -55,7 +55,8 @@ pub struct Config {
 pub struct Observation {
     /// Time since the recording started.
     pub at: Duration,
-    /// Meeting apps holding the microphone now; `None` when this computer cannot tell.
+    /// Meeting apps holding the microphone now; `None` when this computer cannot tell (no way to
+    /// ask, or asking failed this time). Only an answer can show that a call ended.
     pub call_apps: Option<Vec<String>>,
     /// When speech was last heard (time since the recording started).
     pub last_speech: Option<Duration>,
@@ -99,18 +100,25 @@ impl Monitor {
         }
         let calls: Vec<(&String, &Duration)> = self.held.iter().filter(|(_, d)| **d >= CALL_MIN).collect();
         if !calls.is_empty() {
-            // Any meeting app on the microphone keeps the call going: the same one, or the call it
-            // was handed straight over to (Zoom, then Teams), before that one counts as a call.
-            if !on_mic.is_empty() {
-                self.call_gone_since = None;
-            } else {
-                let since = *self.call_gone_since.get_or_insert(o.at);
-                if o.at.saturating_sub(since) >= CALL_GRACE {
-                    // Name the call that ended last.
-                    let app =
-                        calls.iter().max_by_key(|(a, d)| (self.seen.get(*a).copied(), **d)).map(|(a, _)| (*a).clone());
-                    return Some(Verdict { reason: Reason::CallEnded, app });
+            match o.call_apps.as_deref() {
+                // The microphone is free: the call ended once it stays free for the grace period.
+                Some([]) => {
+                    let since = *self.call_gone_since.get_or_insert(o.at);
+                    if o.at.saturating_sub(since) >= CALL_GRACE {
+                        // Name the call that ended last.
+                        let app = calls
+                            .iter()
+                            .max_by_key(|(a, d)| (self.seen.get(*a).copied(), **d))
+                            .map(|(a, _)| (*a).clone());
+                        return Some(Verdict { reason: Reason::CallEnded, app });
+                    }
                 }
+                // Any meeting app on the microphone keeps the call going: the same one, or the call
+                // it was handed straight over to (Zoom, then Teams), before that one counts as a call.
+                Some(_) => self.call_gone_since = None,
+                // No answer this time (the system query failed): that is no sign the call ended.
+                // The grace period starts again once the microphone is seen free.
+                None => self.call_gone_since = None,
             }
         }
 
@@ -203,6 +211,20 @@ mod tests {
         // When Teams lets go, the call that ended is the Teams one.
         let (_, v) = run(&mut m, &NO_SILENCE, 45 * MIN + 5, 50 * MIN, Some(&[]), Some(45 * MIN)).unwrap();
         assert_eq!(v, Verdict { reason: Reason::CallEnded, app: Some("Microsoft Teams".into()) });
+    }
+
+    #[test]
+    fn not_being_able_to_tell_is_not_the_end_of_a_call() {
+        let mut m = Monitor::new();
+        run(&mut m, &NO_SILENCE, 0, 10 * MIN, Some(&["Zoom"]), Some(10 * MIN));
+        // Asking the system which apps hold the microphone fails for an hour: the call goes on.
+        assert_eq!(run(&mut m, &NO_SILENCE, 10 * MIN + 5, 70 * MIN, None, Some(70 * MIN)), None);
+        // Seen free for 10 s, then no answer again: the grace period starts over.
+        assert_eq!(run(&mut m, &NO_SILENCE, 70 * MIN + 5, 70 * MIN + 10, Some(&[]), Some(70 * MIN)), None);
+        assert_eq!(run(&mut m, &NO_SILENCE, 70 * MIN + 15, 70 * MIN + 30, None, Some(70 * MIN)), None);
+        let (t, v) = run(&mut m, &NO_SILENCE, 70 * MIN + 35, 80 * MIN, Some(&[]), Some(70 * MIN)).unwrap();
+        assert_eq!(v, Verdict { reason: Reason::CallEnded, app: Some("Zoom".into()) });
+        assert_eq!(t, 70 * MIN + 50, "15 s after the microphone was seen free again");
     }
 
     #[test]

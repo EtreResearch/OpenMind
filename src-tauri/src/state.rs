@@ -16,8 +16,10 @@ pub struct ActiveRecording {
     pub meeting_id: String,
     pub recorder: Recorder,
     pub live: JoinHandle<Vec<Segment>>,
-    /// Cleared when recording stops; ends the level-meter thread.
+    /// Cleared when recording stops; ends the level-meter and auto-stop threads.
     pub running: Arc<AtomicBool>,
+    /// Set when the user chooses to keep recording after the meeting seemed to end.
+    pub keep_recording: Arc<AtomicBool>,
 }
 
 pub struct AppState {

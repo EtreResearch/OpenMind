@@ -197,6 +197,7 @@ mod tests {
         let m = Meeting {
             id: "1".into(),
             title: "Standup".into(),
+            title_auto: false,
             created_at: chrono::Utc::now(),
             duration_sec: 3725.0,
             status: MeetingStatus::Ready,

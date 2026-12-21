@@ -50,6 +50,7 @@ pub fn run() {
             commands::import_model,
             commands::start_recording,
             commands::stop_recording,
+            commands::keep_recording,
             commands::pause_recording,
             commands::recording_status,
             commands::import_audio,

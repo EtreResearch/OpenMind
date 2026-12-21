@@ -114,9 +114,20 @@ pub struct RecordingStatus {
     paused: bool,
 }
 
+/// `event_end`: the end of the calendar event being recorded (RFC 3339), if any.
 #[tauri::command]
-pub async fn start_recording(app: AppHandle, title: Option<String>) -> CmdResult<Meeting> {
-    blocking(move || recording::start(&app, title)).await
+pub async fn start_recording(
+    app: AppHandle,
+    title: Option<String>,
+    event_end: Option<chrono::DateTime<chrono::Utc>>,
+) -> CmdResult<Meeting> {
+    blocking(move || recording::start(&app, title, event_end)).await
+}
+
+/// Cancel the automatic stop the end of a meeting started.
+#[tauri::command]
+pub fn keep_recording(app: AppHandle) -> CmdResult<()> {
+    recording::keep_recording(&app).map_err(err)
 }
 
 #[tauri::command]
@@ -180,8 +191,11 @@ pub fn get_meeting(state: State<AppState>, id: String) -> CmdResult<MeetingDetai
 }
 
 #[tauri::command]
-pub fn rename_meeting(state: State<AppState>, id: String, title: String) -> CmdResult<()> {
-    state.db.set_title(&id, title.trim()).map_err(err)
+pub fn rename_meeting(app: AppHandle, state: State<AppState>, id: String, title: String) -> CmdResult<()> {
+    let title: String = title.trim().chars().take(200).collect();
+    state.db.set_title(&id, &title).map_err(err)?;
+    let _ = app.emit("meeting-updated", id);
+    Ok(())
 }
 
 #[tauri::command]

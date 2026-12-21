@@ -32,12 +32,25 @@ const KNOWN_APPS: &[(&str, &str)] = &[
     ("facetime", "FaceTime"),
     ("skype", "Skype"),
     ("gotomeeting", "GoTo Meeting"),
+    ("ringcentral", "RingCentral"),
+    ("bluejeans", "BlueJeans"),
+    ("chime", "Amazon Chime"),
+    ("jitsi", "Jitsi Meet"),
+    ("whatsapp", "WhatsApp"),
+    ("telegram", "Telegram"),
+    // FaceTime calls run their audio in this macOS daemon.
+    ("avconferenced", "FaceTime"),
     ("chrome", "Browser"),
     ("msedge", "Browser"),
+    ("edge", "Browser"),
     ("firefox", "Browser"),
     ("safari", "Browser"),
+    // Safari captures audio in its "com.apple.WebKit.GPU" process.
+    ("webkit", "Browser"),
     ("arc", "Browser"),
     ("brave", "Browser"),
+    ("vivaldi", "Browser"),
+    ("opera", "Browser"),
 ];
 
 /// Processes that exist only while a call is in progress.
@@ -84,38 +97,94 @@ fn process_names() -> Vec<String> {
 /// Apps currently using the microphone (excluding OpenMind).
 #[cfg(target_os = "windows")]
 pub fn mic_users() -> Vec<String> {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-    const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
-    let mut out = vec![];
-    let Ok(base) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(BASE) else { return out };
-    let in_use = |k: &RegKey| -> bool {
-        let start: u64 = k.get_value("LastUsedTimeStart").unwrap_or(0);
-        let stop: u64 = k.get_value("LastUsedTimeStop").unwrap_or(1);
-        start > 0 && stop == 0
-    };
-    let mut check = |parent: &RegKey| {
-        for name in parent.enum_keys().flatten() {
-            if name.to_lowercase().contains("openmind") {
-                continue;
-            }
-            if let Ok(k) = parent.open_subkey(&name) {
-                if in_use(&k) {
-                    let app = app_display_name(&name).map(String::from).unwrap_or_else(|| {
-                        name.rsplit('#').next().unwrap_or(&name).trim_end_matches(".exe").to_string()
-                    });
-                    if !out.contains(&app) {
-                        out.push(app);
-                    }
-                }
-            }
+    let mut out: Vec<String> = vec![];
+    for name in win::mic_holders().unwrap_or_default() {
+        let app = app_display_name(&name)
+            .map(String::from)
+            .unwrap_or_else(|| name.rsplit('#').next().unwrap_or(&name).trim_end_matches(".exe").to_string());
+        if !out.contains(&app) {
+            out.push(app);
         }
-    };
-    check(&base);
-    if let Ok(np) = base.open_subkey("NonPackaged") {
-        check(&np);
     }
     out
+}
+
+/// Meeting apps holding the microphone right now, other than OpenMind: tells when the call being
+/// recorded ends. `None` when this computer cannot say which apps use the microphone.
+#[cfg(target_os = "windows")]
+pub fn meeting_apps_on_mic() -> Option<Vec<String>> {
+    Some(meeting_apps(win::mic_holders()?.iter().map(String::as_str)))
+}
+
+#[cfg(target_os = "macos")]
+pub fn meeting_apps_on_mic() -> Option<Vec<String>> {
+    let me = std::process::id() as i32;
+    let pids: Vec<i32> = mac::input_pids()?.into_iter().filter(|p| *p != me).collect();
+    if pids.is_empty() {
+        return Some(vec![]);
+    }
+    let Ok(mut sys) = sysinfo::System::new() else { return None };
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let names: Vec<String> = pids
+        .iter()
+        .filter_map(|p| sys.process(sysinfo::Pid::from(*p as usize)))
+        .map(|p| match p.exe() {
+            Some(exe) => exe.to_string_lossy().into_owned(),
+            None => p.name().to_string_lossy().into_owned(),
+        })
+        .collect();
+    Some(meeting_apps(names.iter().map(String::as_str)))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn meeting_apps_on_mic() -> Option<Vec<String>> {
+    None
+}
+
+/// Display names of the known meeting apps among these processes, without duplicates.
+pub fn meeting_apps<'a>(processes: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for app in processes.filter_map(app_display_name) {
+        if !out.iter().any(|a| a == app) {
+            out.push(app.to_string());
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    /// Registry names of the apps using the microphone now (excluding OpenMind), from the privacy
+    /// settings' record of microphone use. `None` when the record cannot be read.
+    pub fn mic_holders() -> Option<Vec<String>> {
+        const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+        let base = RegKey::predef(HKEY_CURRENT_USER).open_subkey(BASE).ok()?;
+        let in_use = |k: &RegKey| -> bool {
+            let start: u64 = k.get_value("LastUsedTimeStart").unwrap_or(0);
+            let stop: u64 = k.get_value("LastUsedTimeStop").unwrap_or(1);
+            start > 0 && stop == 0
+        };
+        let mut out = vec![];
+        let mut check = |parent: &RegKey| {
+            for name in parent.enum_keys().flatten() {
+                if name.to_lowercase().contains("openmind") {
+                    continue;
+                }
+                if parent.open_subkey(&name).is_ok_and(|k| in_use(&k)) {
+                    out.push(name);
+                }
+            }
+        };
+        check(&base);
+        if let Ok(np) = base.open_subkey("NonPackaged") {
+            check(&np);
+        }
+        Some(out)
+    }
 }
 
 /// macOS can tell us the default microphone is in use, not by whom: name it after a running
@@ -148,8 +217,9 @@ pub fn mic_users() -> Vec<String> {
 mod mac {
     use objc2_core_audio::{
         kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioHardwarePropertyDefaultInputDevice,
-        kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
-        AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
+        kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectSystemObject, kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyPID,
+        AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
     };
     use std::ffi::c_void;
     use std::ptr::NonNull;
@@ -182,6 +252,59 @@ mod mac {
             return false;
         };
         dev != 0 && get_u32(dev, kAudioDevicePropertyDeviceIsRunningSomewhere).unwrap_or(0) != 0
+    }
+
+    /// Process IDs of the processes recording audio now, from Core Audio's process objects
+    /// (macOS 14.2+). `None` when Core Audio cannot list them.
+    pub fn input_pids() -> Option<Vec<i32>> {
+        let system = kAudioObjectSystemObject as AudioObjectID;
+        let mut addr = AudioObjectPropertyAddress {
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain,
+        };
+        let mut size: u32 = 0;
+        // SAFETY: valid pointers for the duration of the call.
+        let status = unsafe {
+            AudioObjectGetPropertyDataSize(
+                system,
+                NonNull::from(&mut addr),
+                0,
+                std::ptr::null(),
+                NonNull::from(&mut size),
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let count = size as usize / std::mem::size_of::<AudioObjectID>();
+        if count == 0 {
+            return Some(vec![]);
+        }
+        let mut objects: Vec<AudioObjectID> = vec![0; count];
+        let mut size = (count * std::mem::size_of::<AudioObjectID>()) as u32;
+        // SAFETY: `objects` holds `size` bytes; Core Audio writes at most that many and reports how many.
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                system,
+                NonNull::from(&mut addr),
+                0,
+                std::ptr::null(),
+                NonNull::from(&mut size),
+                NonNull::new(objects.as_mut_ptr().cast::<c_void>())?,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        objects.truncate(size as usize / std::mem::size_of::<AudioObjectID>());
+        Some(
+            objects
+                .into_iter()
+                .filter(|p| get_u32(*p, kAudioProcessPropertyIsRunningInput).unwrap_or(0) != 0)
+                .filter_map(|p| get_u32(p, kAudioProcessPropertyPID).map(|pid| pid as i32))
+                .collect(),
+        )
     }
 }
 
@@ -321,5 +444,21 @@ END:VCALENDAR\r\n";
         assert_eq!(app_display_name("zoom.us"), Some("Zoom"));
         assert_eq!(app_display_name("Arc"), Some("Browser"));
         assert_eq!(app_display_name("searchpartyd"), None);
+        assert_eq!(app_display_name("/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"), Some("Browser"));
+        assert_eq!(app_display_name("/usr/libexec/avconferenced"), Some("FaceTime"));
+        assert_eq!(app_display_name("Microsoft Edge Helper"), Some("Browser"));
+    }
+
+    #[test]
+    fn only_meeting_apps_count_as_calls() {
+        let procs = [
+            r"C:#Program Files#Zoom#bin#Zoom.exe",
+            "MSTeams_8wekyb3d8bbwe",
+            r"C:#Program Files#Google#Chrome#Application#chrome.exe",
+            r"C:#Program Files (x86)#Microsoft#Edge#Application#msedge.exe",
+            r"C:#Tools#Dictation#dictate.exe",
+            "/Applications/zoom.us.app/Contents/MacOS/zoom.us",
+        ];
+        assert_eq!(meeting_apps(procs.into_iter()), ["Browser", "Microsoft Teams", "Zoom"]);
     }
 }

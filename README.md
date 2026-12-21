@@ -35,6 +35,9 @@ and summaries are stored locally. Nothing is uploaded.
   Markdown, Word (.docx), plain text, SRT, WebVTT and JSON.
 - **Meeting detection and calendar.** Notifies you when a call starts (microphone use by Zoom,
   Teams, Webex, Slack, browsers…). Add an ICS calendar feed for reminders and optional auto-start.
+- **Stops when the meeting does.** Recording ends by itself once the call app releases the
+  microphone, the calendar event is over, or nobody has spoken for a while (with 20 seconds to
+  keep it going). Each setting is in **Settings → Meetings**.
 - **Crash-safe.** Live segments are saved as they arrive and the WAV is flushed every few seconds;
   an interrupted recording is repaired and processed on the next launch.
 - **Import files.** Transcribe existing recordings (WAV, MP3, M4A, FLAC, OGG, MP4, MOV…).

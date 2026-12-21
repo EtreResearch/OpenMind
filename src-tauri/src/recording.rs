@@ -1,7 +1,10 @@
 //! Recording lifecycle: start → live transcript → stop → final pass → (auto) summary.
 
 use anyhow::{anyhow, bail, Result};
+use chrono::{DateTime, Utc};
 use openmind_core::audio::{wav, Recorder, RecorderConfig};
+use openmind_core::autostop::{self, Reason, Verdict};
+use openmind_core::detect;
 use openmind_core::llm::{self, LlmClient};
 use openmind_core::pipeline::final_pass::{self, FinalPassConfig, Stage};
 use openmind_core::pipeline::live::{self, LiveEvent};
@@ -9,10 +12,11 @@ use openmind_core::storage::Meeting;
 use openmind_core::stt::TranscribeOptions;
 use openmind_core::{models, MeetingStatus, Segment};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::state::{ActiveRecording, AppState};
 
@@ -63,7 +67,8 @@ fn default_title() -> String {
 }
 
 /// Start recording. Blocking (loads the live model): call from a worker thread.
-pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
+/// `event_end`: when the calendar event being recorded ends, which helps tell when to stop.
+pub fn start(app: &AppHandle, title: Option<String>, event_end: Option<DateTime<Utc>>) -> Result<Meeting> {
     let state = app.state::<AppState>();
     let Some(_starting) = state.starting.try_lock() else {
         bail!("a recording is already starting or stopping");
@@ -81,7 +86,9 @@ pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
 
     let id = uuid::Uuid::new_v4().to_string();
     let dir = state.paths.meeting_dir(&id);
-    let title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(default_title);
+    let title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let title_auto = title.is_none();
+    let title = title.unwrap_or_else(default_title);
 
     let (tx, rx) = crossbeam_channel::unbounded();
     let recorder = Recorder::start(
@@ -97,13 +104,25 @@ pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
     let meeting = state.db.create_meeting(
         &id,
         &title,
+        title_auto,
         Some(&dir.join("mix.wav").to_string_lossy()),
         Some(&settings.live_model),
     )?;
 
     let app_c = app.clone();
     let mid = id.clone();
+    // When speech was last heard (ms since `started`, plus one; 0 = not yet), for auto-stop.
+    let started = Instant::now();
+    let last_speech = Arc::new(AtomicU64::new(0));
+    let speech = last_speech.clone();
     let live = live::spawn(&state.paths, engine, transcribe_options(&settings, false), rx, move |event| {
+        let spoke = match &event {
+            LiveEvent::Partial { text, .. } => !text.trim().is_empty(),
+            LiveEvent::Final { .. } => true,
+        };
+        if spoke {
+            speech.store(started.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+        }
         if let LiveEvent::Final { segment } = &event {
             // Persist immediately so a crash never loses the live transcript.
             if let Err(e) = app_c.state::<AppState>().db.append_segment(&mid, segment) {
@@ -151,10 +170,181 @@ pub fn start(app: &AppHandle, title: Option<String>) -> Result<Meeting> {
         log::warn!("{w}");
         let _ = app.emit("recording-warning", w);
     }
-    *state.recording.lock() = Some(ActiveRecording { meeting_id: id.clone(), recorder, live, running });
+    let keep_recording = Arc::new(AtomicBool::new(false));
+    *state.recording.lock() = Some(ActiveRecording {
+        meeting_id: id.clone(),
+        recorder,
+        live,
+        running: running.clone(),
+        keep_recording: keep_recording.clone(),
+    });
+    spawn_auto_stop(
+        app,
+        AutoStopInputs { meeting_id: id.clone(), running, keep_recording, last_speech, started, event_end },
+    );
     crate::tray::refresh(app);
     let _ = app.emit("recording-state", true);
     Ok(meeting)
+}
+
+// ---- auto-stop ------------------------------------------------------------------------------
+
+/// How often the meeting apps and the silence are checked.
+const AUTO_STOP_POLL: Duration = Duration::from_secs(5);
+/// Time the user gets to keep recording once the meeting seems over.
+const AUTO_STOP_COUNTDOWN: Duration = Duration::from_secs(20);
+
+struct AutoStopInputs {
+    meeting_id: String,
+    running: Arc<AtomicBool>,
+    keep_recording: Arc<AtomicBool>,
+    last_speech: Arc<AtomicU64>,
+    started: Instant,
+    event_end: Option<DateTime<Utc>>,
+}
+
+/// The meeting being recorded seems to have ended; the recording stops in `seconds`.
+#[derive(Clone, Serialize)]
+pub struct AutoStopPayload {
+    pub meeting_id: String,
+    #[serde(flatten)]
+    pub verdict: Verdict,
+    pub seconds: u32,
+}
+
+/// Watch for the end of the meeting and stop the recording, after a countdown the user can cancel
+/// ("Keep recording").
+fn spawn_auto_stop(app: &AppHandle, inputs: AutoStopInputs) {
+    let app = app.clone();
+    let AutoStopInputs { meeting_id, running, keep_recording, last_speech, started, event_end } = inputs;
+    let spawned = std::thread::Builder::new().name("openmind-autostop".into()).spawn(move || {
+        let mut monitor = autostop::Monitor::new();
+        let mut countdown: Option<(Instant, Verdict)> = None;
+        let mut next_check = Instant::now() + AUTO_STOP_POLL;
+        let cancel = |countdown: &mut Option<(Instant, Verdict)>| {
+            if countdown.take().is_some() {
+                let _ = app.emit("auto-stop-cancelled", &meeting_id);
+            }
+        };
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if !running.load(Ordering::Relaxed) {
+                break;
+            }
+            let state = app.state::<AppState>();
+            let at = started.elapsed();
+            if keep_recording.swap(false, Ordering::Relaxed) {
+                monitor.keep_recording(at);
+                cancel(&mut countdown);
+            }
+            let settings = state.settings().detection;
+            if !settings.auto_stop {
+                cancel(&mut countdown);
+                continue;
+            }
+            if Instant::now() >= next_check {
+                next_check = Instant::now() + AUTO_STOP_POLL;
+                let paused = match state.recording.lock().as_ref() {
+                    Some(r) if r.meeting_id == meeting_id => r.recorder.is_paused(),
+                    _ => break,
+                };
+                let observation = autostop::Observation {
+                    at,
+                    call_apps: detect::meeting_apps_on_mic(),
+                    last_speech: match last_speech.load(Ordering::Relaxed) {
+                        0 => None,
+                        ms => Some(Duration::from_millis(ms - 1)),
+                    },
+                    paused,
+                    event_over: event_end.is_some_and(|end| Utc::now() >= end),
+                };
+                let minutes = settings.stop_after_silence_minutes;
+                let cfg = autostop::Config { silence: (minutes > 0).then(|| Duration::from_secs(60 * minutes as u64)) };
+                match (monitor.observe(&cfg, &observation), countdown.is_some()) {
+                    (Some(verdict), false) => {
+                        log::info!("meeting {meeting_id} seems over: {verdict:?}");
+                        let (title, _) = auto_stop_text(&state, &meeting_id, &verdict, minutes);
+                        notify_in_background(
+                            &app,
+                            &title,
+                            "OpenMind will stop recording in 20 seconds. Open it to keep recording.",
+                        );
+                        countdown = Some((Instant::now() + AUTO_STOP_COUNTDOWN, verdict));
+                    }
+                    (None, true) => cancel(&mut countdown),
+                    _ => {}
+                }
+            }
+            let Some((deadline, verdict)) = &countdown else { continue };
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let (_, done) = auto_stop_text(&state, &meeting_id, verdict, settings.stop_after_silence_minutes);
+                match stop(&app) {
+                    Ok(m) => {
+                        log::info!("stopped recording {meeting_id} automatically");
+                        notify_in_background(&app, "Recording stopped", &format!("{done} Transcribing “{}”.", m.title));
+                        let _ = app
+                            .emit("auto-stopped", AutoStopPayload { meeting_id, verdict: verdict.clone(), seconds: 0 });
+                    }
+                    // Stopped by hand at the same moment.
+                    Err(e) if !state.is_recording() => log::info!("auto-stop: {e:#}"),
+                    Err(e) => {
+                        let _ = app.emit("app-error", format!("Could not stop the recording: {e:#}"));
+                    }
+                }
+                break;
+            }
+            let payload = AutoStopPayload {
+                meeting_id: meeting_id.clone(),
+                verdict: verdict.clone(),
+                seconds: left.as_secs_f32().ceil() as u32,
+            };
+            let _ = app.emit("auto-stop", payload);
+        }
+    });
+    if let Err(e) = spawned {
+        log::error!("auto-stop watcher not started: {e}");
+    }
+}
+
+/// (Headline while counting down, sentence once stopped) for this reason.
+fn auto_stop_text(state: &AppState, meeting_id: &str, v: &Verdict, minutes: u32) -> (String, String) {
+    match v.reason {
+        Reason::CallEnded => {
+            let who = match v.app.as_deref() {
+                None | Some("Browser") => "The call".to_string(),
+                Some(app) => format!("The {app} call"),
+            };
+            (format!("{who} ended"), format!("{who} ended."))
+        }
+        Reason::EventEnded => {
+            let title = state.db.meeting(meeting_id).map(|m| m.title).unwrap_or_default();
+            (format!("“{title}” is over"), "The meeting is over.".to_string())
+        }
+        Reason::Silence => {
+            let quiet = format!("No one has spoken for {minutes} minute{}", if minutes == 1 { "" } else { "s" });
+            (quiet.clone(), format!("{quiet}."))
+        }
+    }
+}
+
+/// A system notification, unless OpenMind is in front (the window shows the countdown itself).
+fn notify_in_background(app: &AppHandle, title: &str, body: &str) {
+    let in_front = app
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
+    if !in_front {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
+/// The user wants to go on recording although the meeting seemed over.
+pub fn keep_recording(app: &AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    let guard = state.recording.lock();
+    let rec = guard.as_ref().ok_or_else(|| anyhow!("not recording"))?;
+    rec.keep_recording.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 pub fn set_paused(app: &AppHandle, paused: bool) -> Result<()> {
@@ -346,6 +536,17 @@ pub async fn summarize(app: &AppHandle, meeting_id: &str) -> Result<String> {
     // Ends the streaming draft in the UI for both manual and automatic summaries.
     let _ = app.emit("summary-done", meeting_id);
     let _ = app.emit("meeting-updated", meeting_id.to_string());
+    // A meeting still called "Meeting Dec 17, 2:49 PM" gets a descriptive name from its summary.
+    if state.db.meeting(meeting_id).is_ok_and(|m| m.title_auto) {
+        match llm::suggest_title(&client, &md).await {
+            Ok(title) => {
+                if state.db.set_auto_title(meeting_id, &title)? {
+                    let _ = app.emit("meeting-updated", meeting_id.to_string());
+                }
+            }
+            Err(e) => log::info!("no title suggested for {meeting_id}: {e:#}"),
+        }
+    }
     Ok(md)
 }
 
@@ -390,7 +591,7 @@ pub fn import_file(app: &AppHandle, path: &std::path::Path) -> Result<Meeting> {
     let mix = dir.join("mix.wav");
     wav::write_16k_mono(&mix, &samples)?;
     let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(default_title);
-    state.db.create_meeting(&id, &title, Some(&mix.to_string_lossy()), None)?;
+    state.db.create_meeting(&id, &title, false, Some(&mix.to_string_lossy()), None)?;
     state.db.set_duration(&id, samples.len() as f32 / 16_000.0)?;
     state.db.set_status(&id, MeetingStatus::Processing, None)?;
     queue_final_pass(app, id.clone());

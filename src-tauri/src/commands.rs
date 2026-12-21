@@ -29,7 +29,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 
 #[derive(Serialize)]
 pub struct AppInfo {
-    version: &'static str,
+    version: String,
     data_dir: String,
     platform: &'static str,
     sherpa_onnx: &'static str,
@@ -37,9 +37,10 @@ pub struct AppInfo {
 }
 
 #[tauri::command]
-pub fn app_info(state: State<AppState>) -> AppInfo {
+pub fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
     AppInfo {
-        version: env!("CARGO_PKG_VERSION"),
+        // The release workflow stamps the version into tauri.conf.json; the crates keep theirs.
+        version: app.package_info().version.to_string(),
         data_dir: state.paths.root.to_string_lossy().into_owned(),
         platform: std::env::consts::OS,
         sherpa_onnx: sherpa_onnx_version(),
@@ -67,6 +68,20 @@ pub fn save_settings(state: State<AppState>, settings: Settings) -> CmdResult<()
 #[tauri::command]
 pub fn list_audio_devices() -> Vec<String> {
     audio::list_input_devices()
+}
+
+// ---- updates --------------------------------------------------------------------------------
+
+/// Look for a newer version now. `None` when this is the latest.
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> CmdResult<Option<crate::updates::UpdateInfo>> {
+    crate::updates::check(&app).await.map_err(err)
+}
+
+/// Install the update the last check found, then restart OpenMind.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> CmdResult<()> {
+    crate::updates::install(&app).await.map_err(err)
 }
 
 // ---- models ---------------------------------------------------------------------------------

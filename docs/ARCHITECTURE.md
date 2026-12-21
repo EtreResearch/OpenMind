@@ -11,8 +11,10 @@ storage work; a React + TypeScript UI talks to it through Tauri commands and eve
                 │
 ┌───────────────┴──── src-tauri (app shell) ───────────────────────┐
 │ commands.rs   Tauri commands (typed in src/api.ts)               │
-│ recording.rs  start/stop, live events, final-pass queue, summary │
+│ recording.rs  start/stop, auto-stop, live events, final pass,    │
+│               summary                                            │
 │ detection.rs  call detection + calendar reminders (background)   │
+│ updates.rs    checks GitHub releases, installs signed updates    │
 │ tray.rs       tray menu: start/stop recording                    │
 │ state.rs      settings, DB handle, cached speech engines         │
 └───────────────▲──────────────────────────────────────────────────┘
@@ -29,6 +31,8 @@ storage work; a React + TypeScript UI talks to it through Tauri commands and eve
 │ export.rs  md / txt / srt / vtt / json / docx                    │
 │ models.rs  catalog, SHA-256-verified resumable downloads         │
 │ detect.rs  mic-in-use / call processes / ICS calendars           │
+│ autostop.rs when to stop: call app left the mic, event over,     │
+│             long silence                                         │
 │ bin/cli.rs openmind-cli (headless use and testing)               │
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -105,5 +109,7 @@ Decisions, Action items, Open questions. Chat retrieves the most relevant paragr
 ## Releases
 
 `.github/workflows/release.yml` builds `.dmg` installers for macOS arm64 and x64 and `.exe`/`.msi`
-installers for Windows x64. Tagging `v*` publishes a draft release. `.github/workflows/ci.yml` runs the
-unit tests, builds the app, and smoke-tests the native speech libraries on all three OSes.
+installers for Windows x64. Every push to `main` publishes them as the next patch version, with
+signed update packages and the `latest.json` manifest that `src-tauri/src/updates.rs` checks
+(see [RELEASING.md](RELEASING.md)). `.github/workflows/ci.yml` runs the unit tests, builds the
+app, and smoke-tests the native speech libraries on all three OSes.

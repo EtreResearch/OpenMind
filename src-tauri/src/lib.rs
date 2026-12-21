@@ -3,6 +3,7 @@ mod detection;
 mod recording;
 mod state;
 mod tray;
+mod updates;
 
 use openmind_core::paths::Paths;
 use tauri::Manager;
@@ -15,6 +16,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let paths = match std::env::var("OPENMIND_DATA_DIR") {
                 Ok(dir) => Paths::at(dir)?,
@@ -28,6 +30,8 @@ pub fn run() {
             tray::create(app.handle())?;
             recording::recover(app.handle());
             detection::spawn(app.handle().clone());
+            updates::manage(app.handle());
+            updates::spawn_checks(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -41,6 +45,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            commands::check_for_update,
+            commands::install_update,
             commands::get_settings,
             commands::save_settings,
             commands::list_audio_devices,

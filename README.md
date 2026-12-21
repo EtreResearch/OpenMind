@@ -48,16 +48,19 @@ and summaries are stored locally. Nothing is uploaded.
 
 ## Download
 
-**Version 0.1.0**
-
 | Platform | Download |
 | --- | --- |
-| macOS, Apple Silicon (M1 and later) | [OpenMind_v0.1.0_macOS_AppleSilicon.dmg](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_v0.1.0_macOS_AppleSilicon.dmg) |
-| macOS, Intel | [OpenMind_v0.1.0_macOS_Intel.dmg](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_v0.1.0_macOS_Intel.dmg) |
-| Windows 10/11, x64 (installer) | [OpenMind_0.1.0_x64-setup.exe](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_0.1.0_x64-setup.exe) |
-| Windows 10/11, x64 (MSI, for managed installs) | [OpenMind_0.1.0_x64_en-US.msi](https://github.com/EtreResearch/OpenMind/releases/download/v0.1.0/OpenMind_0.1.0_x64_en-US.msi) |
+| macOS, Apple Silicon (M1 and later) | [OpenMind_macOS_AppleSilicon.dmg](https://github.com/EtreResearch/OpenMind/releases/latest/download/OpenMind_macOS_AppleSilicon.dmg) |
+| macOS, Intel | [OpenMind_macOS_Intel.dmg](https://github.com/EtreResearch/OpenMind/releases/latest/download/OpenMind_macOS_Intel.dmg) |
+| Windows 10/11, x64 (installer) | [OpenMind_Windows_x64_setup.exe](https://github.com/EtreResearch/OpenMind/releases/latest/download/OpenMind_Windows_x64_setup.exe) |
+| Windows 10/11, x64 (MSI, for managed installs) | [OpenMind_Windows_x64.msi](https://github.com/EtreResearch/OpenMind/releases/latest/download/OpenMind_Windows_x64.msi) |
 
-Other versions are on the [Releases](https://github.com/EtreResearch/OpenMind/releases) page.
+These links always download the latest version. Earlier versions are on the
+[Releases](https://github.com/EtreResearch/OpenMind/releases) page.
+
+**Updates.** OpenMind checks for a new version shortly after it starts and every few hours, and
+asks before installing it (**Settings → Updates**). Version 0.1.0 can't update itself: install the
+next version from the links above once.
 
 On first launch OpenMind downloads the speech models you pick (the recommended English set is
 about 520 MB). Every model file is verified against a pinned SHA-256.
@@ -65,6 +68,8 @@ about 520 MB). Every model file is verified against a pinned SHA-256.
 **macOS:** builds are ad-hoc signed, not notarised. The first time, right-click OpenMind in
 Applications → **Open**, or run `xattr -dr com.apple.quarantine /Applications/OpenMind.app`.
 macOS asks for **Microphone** and **System Audio Recording** permission when you first record.
+Updates install without these steps, but because the builds are not signed with an Apple
+Developer ID, macOS may ask for those permissions again after an update.
 OpenMind runs on macOS 14.2+; recording system audio needs macOS 14.6 or later.
 
 **Windows:** SmartScreen may warn about an unknown publisher: choose **More info → Run anyway**.
@@ -115,8 +120,9 @@ Long meetings are summarised in parts and then combined, so small models work to
 - Transcripts, notes, summaries and any audio you keep stay in your data folder (shown in **Settings → Storage**):
   `~/Library/Application Support/io.github.etreresearch.openmind` on macOS,
   `%LOCALAPPDATA%\io.github.etreresearch.openmind` on Windows.
-- Network access is used only to download models from GitHub / Hugging Face, to fetch calendar
-  feeds you add, and to reach the LLM server you configure.
+- Network access is used only to download models from GitHub / Hugging Face, to check GitHub for
+  new versions of OpenMind (you can turn this off), to fetch calendar feeds you add, and to reach
+  the LLM server you configure.
 - **Recording laws differ by country and state. Tell participants when you record.**
 
 ## Build from source
@@ -133,6 +139,9 @@ cargo build --release -p sherpa-onnx-sys
 node scripts/stage-native-libs.mjs
 npx tauri build --config src-tauri/tauri.native.conf.json
 ```
+
+Published releases are built by GitHub Actions on every push to `main`; see
+[docs/RELEASING.md](docs/RELEASING.md).
 
 There is also a command-line tool for headless use and testing:
 

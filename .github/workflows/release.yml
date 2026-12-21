@@ -1,32 +1,75 @@
 name: Release
 
-# Builds the installers:
-#   macOS Apple Silicon (.dmg), macOS Intel (.dmg), Windows x64 (.exe setup and .msi).
-# Pushing a tag such as v0.1.0 publishes them as a draft GitHub release. Pull requests and
-# manual runs upload them as workflow artifacts.
+# Every push to main publishes a release: macOS Apple Silicon and Intel (.dmg), Windows x64 (.exe
+# setup and .msi), and the signed update packages plus latest.json that installed copies of
+# OpenMind check to offer the update. The version is the next patch after the newest vX.Y.Z tag;
+# raise "version" in src-tauri/tauri.conf.json to start a new minor or major version.
+# Pull requests that touch the build, and manual runs on other branches, build the installers and
+# upload them as workflow artifacts without publishing anything. See docs/RELEASING.md.
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".github/workflows/ci.yml"
   pull_request:
     paths:
       - "src-tauri/**"
       - "scripts/stage-native-libs.mjs"
+      - "scripts/release.mjs"
       - "crates/openmind-core/Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
+# Releases run one at a time so each gets its own version; a newer pull request build replaces an older one.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Only main publishes.
+  RELEASE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+
 jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      previous: ${{ steps.next.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: next
+        run: node scripts/release.mjs next-version | tee -a "$GITHUB_OUTPUT"
+
+      # Fail in seconds rather than after the builds.
+      - name: Check the update signing key
+        if: env.RELEASE == 'true'
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secrets to publish releases (see docs/RELEASING.md)."
+            exit 1
+          fi
+
   build:
     name: ${{ matrix.name }}
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +87,8 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundles: nsis,msi
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -62,11 +107,13 @@ jobs:
 
       - run: npm ci
 
+      - name: Set the version
+        run: node scripts/release.mjs set-version "$VERSION"
+
       # rust-cache restores sherpa-onnx-sys's build-script result but prunes the shared libraries it
       # downloaded into target/sherpa-onnx-prebuilt and copied next to the binaries. Always drop
       # both so its build script runs again and fetches the libraries fresh.
       - name: Restore sherpa-onnx libraries
-        shell: bash
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean -p sherpa-onnx-sys --release --target ${{ matrix.target }}
@@ -78,8 +125,22 @@ jobs:
           cargo build --release -p sherpa-onnx-sys --target ${{ matrix.target }}
           node scripts/stage-native-libs.mjs --target ${{ matrix.target }}
 
+      # Update packages are signed with the release key. Pull requests from forks don't get the
+      # secret, so they build the installers alone.
       - name: Build app
-        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.native.conf.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "UPDATER=true" >> "$GITHUB_ENV"
+            updater='{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            echo "No update signing key: building the installers without update packages."
+            updater='{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} \
+            --config src-tauri/tauri.native.conf.json --config "$updater"
 
       - name: Check the macOS bundle loads its libraries
         if: runner.os == 'macOS'
@@ -95,15 +156,26 @@ jobs:
           done
           codesign --verify --deep --strict --verbose=2 "$app"
 
+      # Same names in every release, so "releases/latest/download/<name>" always works.
       - name: Collect installers
-        shell: bash
         run: |
           mkdir -p dist-installers
           b="target/${{ matrix.target }}/release/bundle"
+          # copy <built file> <release name>, with its update signature when there is one
+          copy() {
+            cp "$1" "dist-installers/$2"
+            if [ "$UPDATER" = true ]; then cp "$1.sig" "dist-installers/$2.sig"; fi
+          }
           case "${{ matrix.target }}" in
-            aarch64-apple-darwin) for f in "$b"/dmg/*.dmg; do cp "$f" "dist-installers/OpenMind_${GITHUB_REF_NAME//\//-}_macOS_AppleSilicon.dmg"; done ;;
-            x86_64-apple-darwin)  for f in "$b"/dmg/*.dmg; do cp "$f" "dist-installers/OpenMind_${GITHUB_REF_NAME//\//-}_macOS_Intel.dmg"; done ;;
-            *) cp "$b"/nsis/*.exe "$b"/msi/*.msi dist-installers/ ;;
+            aarch64-apple-darwin)
+              cp "$b/dmg/OpenMind_${VERSION}_aarch64.dmg" dist-installers/OpenMind_macOS_AppleSilicon.dmg
+              if [ "$UPDATER" = true ]; then copy "$b/macos/OpenMind.app.tar.gz" OpenMind_macOS_AppleSilicon.app.tar.gz; fi ;;
+            x86_64-apple-darwin)
+              cp "$b/dmg/OpenMind_${VERSION}_x64.dmg" dist-installers/OpenMind_macOS_Intel.dmg
+              if [ "$UPDATER" = true ]; then copy "$b/macos/OpenMind.app.tar.gz" OpenMind_macOS_Intel.app.tar.gz; fi ;;
+            *)
+              copy "$b/nsis/OpenMind_${VERSION}_x64-setup.exe" OpenMind_Windows_x64_setup.exe
+              copy "$b/msi/OpenMind_${VERSION}_x64_en-US.msi" OpenMind_Windows_x64.msi ;;
           esac
           ls -la dist-installers
 
@@ -114,17 +186,42 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish draft release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish release
+    needs: [version, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PREVIOUS: ${{ needs.version.outputs.previous }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v4
         with:
           path: installers
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          generate_release_notes: true
-          files: installers/*
+
+      - name: Release notes
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="v$VERSION" -f target_commitish="$GITHUB_SHA" \
+            ${PREVIOUS:+-f previous_tag_name="$PREVIOUS"} --jq .body > generated-notes.md
+          node scripts/release.mjs notes --generated generated-notes.md ${PREVIOUS:+--previous "$PREVIOUS"} \
+            --release-out release-notes.md --update-out update-notes.txt
+
+      - name: Update manifest
+        run: |
+          node scripts/release.mjs manifest --dir installers --version "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" --notes-file update-notes.txt > latest.json
+          cat latest.json
+
+      # gh uploads everything to a draft and publishes it last, so latest.json never names a file
+      # that is still uploading. Publishing creates the tag at this commit.
+      - name: Publish
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "OpenMind $VERSION" \
+            --notes-file release-notes.md --latest \
+            installers/*.dmg installers/*.app.tar.gz installers/*.exe installers/*.msi latest.json

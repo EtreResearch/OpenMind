@@ -35,6 +35,8 @@ pub struct Settings {
 
     pub llm: LlmSettings,
     pub detection: DetectionSettings,
+    /// Look for new versions of OpenMind and offer to install them.
+    pub check_updates: bool,
     /// Set once the onboarding wizard finished.
     pub onboarded: bool,
 }
@@ -57,6 +59,7 @@ impl Default for Settings {
             vocabulary: vec![],
             llm: LlmSettings::default(),
             detection: DetectionSettings::default(),
+            check_updates: true,
             onboarded: false,
         }
     }

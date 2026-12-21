@@ -9,6 +9,7 @@ import { api, errorText, type ExportFormat, type MeetingDetail, type ProcessingE
 import { Icon } from "../components/Icon";
 import { MenuButton } from "../components/Menu";
 import { EditableTitle } from "../components/Rename";
+import { INSTALLING_HINT } from "../components/Updates";
 import { clock, cx, dateTimeLabel, duration, speakerColor, speakerName, useEvent } from "../util";
 import AskView from "./AskView";
 
@@ -221,8 +222,12 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
               {
                 label: "Transcribe again",
                 icon: "refresh",
-                disabled: processing || !m.audio_path || recordingThis,
-                title: m.audio_path ? undefined : "The audio of this meeting wasn’t kept, so it can’t be transcribed again",
+                disabled: processing || !m.audio_path || recordingThis || ctx.updates.installing,
+                title: !m.audio_path
+                  ? "The audio of this meeting wasn’t kept, so it can’t be transcribed again"
+                  : ctx.updates.installing
+                    ? INSTALLING_HINT
+                    : undefined,
                 onSelect: retranscribe,
               },
               ...(m.audio_path
@@ -259,7 +264,12 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
             <p className="notice-sub">{m.error}</p>
           </div>
           {m.audio_path && (
-            <button className="btn" onClick={retranscribe}>
+            <button
+              className="btn"
+              onClick={retranscribe}
+              disabled={ctx.updates.installing}
+              title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+            >
               Try again
             </button>
           )}

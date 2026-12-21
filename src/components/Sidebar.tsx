@@ -6,7 +6,7 @@ import { clock, cx, dayLabel, duration, timeLabel, useEvent } from "../util";
 import { Icon, Mark } from "./Icon";
 import { MenuButton } from "./Menu";
 import { RenameInput } from "./Rename";
-import { UpdateCard, type Updates } from "./Updates";
+import { INSTALLING_HINT, UpdateCard, type Updates } from "./Updates";
 
 export default function Sidebar({ ctx, route, updates }: { ctx: AppContext; route: Route; updates: Updates }) {
   const [query, setQuery] = useState(route.kind === "search" ? route.query : "");
@@ -198,7 +198,12 @@ function RecordButton({ ctx }: { ctx: AppContext }) {
   useEvent("levels", (l) => setElapsed({ sec: l.elapsed, paused: l.paused }));
   if (!ctx.recordingId) {
     return (
-      <button className="record-button" onClick={() => ctx.startRecording()}>
+      <button
+        className="record-button"
+        onClick={() => ctx.startRecording()}
+        disabled={ctx.updates.installing}
+        title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+      >
         <span className="lamp" /> New recording
       </button>
     );

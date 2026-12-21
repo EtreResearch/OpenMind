@@ -8,6 +8,8 @@
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -68,27 +70,59 @@ pub async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>> {
 
 /// Why installing now would lose work, if it would.
 pub fn busy_reason(state: &AppState) -> Option<&'static str> {
+    busy(state, &state.queued.lock())
+}
+
+fn busy(state: &AppState, queued: &HashSet<String>) -> Option<&'static str> {
     if state.is_recording() || state.stopping.lock().is_some() {
         return Some("Finish the recording first: installing the update restarts OpenMind.");
     }
-    if !state.queued.lock().is_empty() {
+    if !queued.is_empty() {
         return Some("OpenMind is still transcribing a meeting. Install the update once it has finished.");
     }
     None
 }
 
+/// OpenMind belongs to the update from the moment the user agrees until it restarts: recordings
+/// (from the window, the tray or the calendar), imports and new transcriptions refuse to begin.
+/// Dropping the claim (the download or the install failed) gives the app back.
+struct Claim(AppHandle);
+
+impl Claim {
+    fn take(app: &AppHandle) -> Result<Self> {
+        let state = app.state::<AppState>();
+        // `recording::start` holds `starting` throughout and final passes are queued under
+        // `queued`: holding both, nothing can begin between this check and the claim.
+        let Some(_starting) = state.starting.try_lock() else {
+            bail!("A recording is starting or stopping. Try again in a moment.");
+        };
+        let queued = state.queued.lock();
+        if let Some(why) = busy(&state, &queued) {
+            bail!(why);
+        }
+        if state.updating.swap(true, Ordering::SeqCst) {
+            bail!("The update is already being installed.");
+        }
+        Ok(Self(app.clone()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.state::<AppState>().updating.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Download, verify and install the update found by the last check, then restart.
 /// On Windows the installer closes OpenMind itself and opens the new version.
 pub async fn install(app: &AppHandle) -> Result<()> {
-    if let Some(why) = busy_reason(&app.state::<AppState>()) {
-        bail!(why);
-    }
     let update = app.state::<Pending>().0.lock().clone().ok_or_else(|| anyhow!("no update to install"))?;
+    let _claim = Claim::take(app)?;
     let mut downloaded: u64 = 0;
     let mut last_emit = std::time::Instant::now() - Duration::from_secs(1);
     let app_p = app.clone();
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 if last_emit.elapsed() > Duration::from_millis(150) || total == Some(downloaded) {
@@ -99,6 +133,12 @@ pub async fn install(app: &AppHandle) -> Result<()> {
             || {},
         )
         .await?;
+    // The claim kept new work out; an import already decoding when it was taken may have queued
+    // its transcription since. Never restart over work in progress.
+    if let Some(why) = busy_reason(&app.state::<AppState>()) {
+        bail!(why);
+    }
+    update.install(&bytes)?;
     log::info!("update {} installed; restarting", update.version);
     app.restart();
 }

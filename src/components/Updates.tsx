@@ -10,6 +10,8 @@ export interface Updates {
   /** The user chose "Later" for this version: don't offer it again until the next start. */
   postponed: boolean;
   phase: "idle" | "checking" | "downloading" | "installing";
+  /** Downloading or installing: OpenMind restarts when done, so nothing new may start meanwhile. */
+  installing: boolean;
   progress: UpdateProgress | null;
   error: string | null;
   check: () => Promise<UpdateInfo | null>;
@@ -63,6 +65,7 @@ export function useUpdates(): Updates {
       available,
       postponed: !!available && postponedVersion === available.version,
       phase,
+      installing: phase === "downloading" || phase === "installing",
       progress,
       error,
       check,
@@ -73,11 +76,14 @@ export function useUpdates(): Updates {
   );
 }
 
+/** Shown on controls that would start work while an update installs. */
+export const INSTALLING_HINT = "OpenMind is installing an update and will restart in a moment";
+
 /** Offers the new version at the foot of the sidebar until it is installed or put off. */
 export function UpdateCard({ updates, recording }: { updates: Updates; recording: boolean }) {
   const { available, phase, progress, error } = updates;
   if (!available || (updates.postponed && phase === "idle" && !error)) return null;
-  const busy = phase === "downloading" || phase === "installing";
+  const busy = updates.installing;
   const pct = progress?.total ? Math.round((progress.downloaded / progress.total) * 100) : 0;
   return (
     <section className="update-card" aria-label="Update available">

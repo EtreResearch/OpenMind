@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type { AppContext } from "../App";
 import { api, errorText, type CalendarEvent, type Meeting } from "../api";
 import { Icon } from "../components/Icon";
+import { INSTALLING_HINT } from "../components/Updates";
 import { dayLabel, duration, timeLabel, useEvent } from "../util";
 
 export default function Home({ ctx }: { ctx: AppContext }) {
@@ -50,7 +51,12 @@ export default function Home({ ctx }: { ctx: AppContext }) {
           <p className="page-sub">Recorded, transcribed and stored on this computer.</p>
         </div>
         <div className="header-actions">
-          <button className="btn" onClick={importFile} disabled={importing}>
+          <button
+            className="btn"
+            onClick={importFile}
+            disabled={importing || ctx.updates.installing}
+            title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+          >
             <Icon name="upload" /> {importing ? "Importing…" : "Transcribe a file…"}
           </button>
         </div>
@@ -104,7 +110,8 @@ export default function Home({ ctx }: { ctx: AppContext }) {
                   </span>
                   <button
                     className="btn small"
-                    disabled={!!ctx.recordingId}
+                    disabled={!!ctx.recordingId || ctx.updates.installing}
+                    title={ctx.updates.installing ? INSTALLING_HINT : undefined}
                     onClick={() => ctx.startRecording(e.title, e.end)}
                   >
                     <span className="lamp" /> Record

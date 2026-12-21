@@ -8,7 +8,7 @@ use openmind_core::stt::{self, SpeechEngine};
 use openmind_core::Segment;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -40,7 +40,14 @@ pub struct AppState {
     /// Meetings waiting for or running a final pass.
     pub queued: Mutex<HashSet<String>>,
     pub upcoming: RwLock<Vec<CalendarEvent>>,
+    /// Set while an update downloads and installs. Installing ends by restarting OpenMind, so no
+    /// recording, import or new transcription may begin until it is done or has failed.
+    pub updating: AtomicBool,
 }
+
+/// Why a recording, import or transcription can't begin during an update.
+pub const UPDATING: &str =
+    "OpenMind is installing an update and will restart in a moment. Try again once it has reopened.";
 
 impl AppState {
     pub fn new(paths: Paths) -> Result<Self> {
@@ -57,6 +64,7 @@ impl AppState {
             processing: Mutex::new(()),
             queued: Mutex::new(HashSet::new()),
             upcoming: RwLock::new(vec![]),
+            updating: AtomicBool::new(false),
         })
     }
 
@@ -90,6 +98,11 @@ impl AppState {
 
     pub fn is_recording(&self) -> bool {
         self.recording.lock().is_some()
+    }
+
+    /// Whether an update is downloading or installing (see [`AppState::updating`]).
+    pub fn is_updating(&self) -> bool {
+        self.updating.load(Ordering::SeqCst)
     }
 
     /// Whether this meeting's transcript is about to be replaced (recording, stopping, or a final

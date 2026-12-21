@@ -68,6 +68,8 @@ pub struct Observation {
 pub struct Monitor {
     /// How long each meeting app has held the microphone during this recording.
     held: HashMap<String, Duration>,
+    /// When each meeting app last held the microphone.
+    seen: HashMap<String, Duration>,
     last_at: Option<Duration>,
     call_gone_since: Option<Duration>,
     /// Silence is measured from here at the earliest (start, resume, or "keep recording").
@@ -93,15 +95,20 @@ impl Monitor {
         let on_mic: &[String] = o.call_apps.as_deref().unwrap_or(&[]);
         for app in on_mic {
             *self.held.entry(app.clone()).or_default() += step;
+            self.seen.insert(app.clone(), o.at);
         }
         let calls: Vec<(&String, &Duration)> = self.held.iter().filter(|(_, d)| **d >= CALL_MIN).collect();
         if !calls.is_empty() {
-            if calls.iter().any(|(app, _)| on_mic.contains(app)) {
+            // Any meeting app on the microphone keeps the call going: the same one, or the call it
+            // was handed straight over to (Zoom, then Teams), before that one counts as a call.
+            if !on_mic.is_empty() {
                 self.call_gone_since = None;
             } else {
                 let since = *self.call_gone_since.get_or_insert(o.at);
                 if o.at.saturating_sub(since) >= CALL_GRACE {
-                    let app = calls.iter().max_by_key(|(_, d)| **d).map(|(a, _)| (*a).clone());
+                    // Name the call that ended last.
+                    let app =
+                        calls.iter().max_by_key(|(a, d)| (self.seen.get(*a).copied(), **d)).map(|(a, _)| (*a).clone());
                     return Some(Verdict { reason: Reason::CallEnded, app });
                 }
             }
@@ -124,6 +131,7 @@ impl Monitor {
     /// The user chose to keep recording: forget the calls seen so far and restart the silence clock.
     pub fn keep_recording(&mut self, at: Duration) {
         self.held.clear();
+        self.seen.clear();
         self.call_gone_since = None;
         self.quiet_from = at;
     }
@@ -183,6 +191,18 @@ mod tests {
         let mut m = Monitor::new();
         run(&mut m, &NO_SILENCE, 0, 30, Some(&["Slack"]), Some(30));
         assert_eq!(run(&mut m, &NO_SILENCE, 35, 20 * MIN, Some(&[]), Some(20 * MIN)), None);
+    }
+
+    #[test]
+    fn a_call_handed_straight_to_another_app_goes_on() {
+        let mut m = Monitor::new();
+        run(&mut m, &NO_SILENCE, 0, 30 * MIN, Some(&["Zoom"]), Some(30 * MIN));
+        // Straight from Zoom into a Teams call, which has not held the microphone for a minute yet.
+        let teams = Some(&["Microsoft Teams"][..]);
+        assert_eq!(run(&mut m, &NO_SILENCE, 30 * MIN + 5, 45 * MIN, teams, Some(45 * MIN)), None);
+        // When Teams lets go, the call that ended is the Teams one.
+        let (_, v) = run(&mut m, &NO_SILENCE, 45 * MIN + 5, 50 * MIN, Some(&[]), Some(45 * MIN)).unwrap();
+        assert_eq!(v, Verdict { reason: Reason::CallEnded, app: Some("Microsoft Teams".into()) });
     }
 
     #[test]

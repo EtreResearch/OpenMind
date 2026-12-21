@@ -76,6 +76,10 @@ pub fn start(app: &AppHandle, title: Option<String>, event_end: Option<DateTime<
     if state.is_recording() {
         bail!("already recording");
     }
+    // Checked while holding `starting`, which `updates::install` also takes to claim the app.
+    if state.is_updating() {
+        bail!(crate::state::UPDATING);
+    }
     let settings = state.settings();
     for id in models::required_ids() {
         if !models::is_installed(&state.paths, id) {
@@ -581,6 +585,9 @@ pub fn recover(app: &AppHandle) {
 /// Transcribe an existing audio/video file as a new meeting.
 pub fn import_file(app: &AppHandle, path: &std::path::Path) -> Result<Meeting> {
     let state = app.state::<AppState>();
+    if state.is_updating() {
+        bail!(crate::state::UPDATING);
+    }
     let samples = openmind_core::audio::import::decode_file(path)?;
     if samples.is_empty() {
         bail!("no audio found in {}", path.display());

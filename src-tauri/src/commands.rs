@@ -174,6 +174,9 @@ pub fn retranscribe(app: AppHandle, state: State<AppState>, meeting_id: String) 
     if state.is_capturing(&meeting_id) {
         return Err("This meeting is still being recorded. Stop the recording first.".into());
     }
+    if state.is_updating() {
+        return Err(crate::state::UPDATING.into());
+    }
     state.db.set_status(&meeting_id, openmind_core::MeetingStatus::Processing, None).map_err(err)?;
     recording::queue_final_pass(&app, meeting_id.clone());
     let _ = app.emit("meeting-updated", meeting_id);

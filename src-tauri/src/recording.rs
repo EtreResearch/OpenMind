@@ -367,8 +367,9 @@ pub fn set_paused(app: &AppHandle, paused: bool) -> Result<()> {
 pub fn stop(app: &AppHandle) -> Result<Meeting> {
     let state = app.state::<AppState>();
     // Hold off new starts until this recording has fully shut down and said so; otherwise its
-    // `recording-state: false` could arrive after a newer recording announced itself.
-    let stopping = state.starting.lock();
+    // `recording-state: false` could arrive after a newer recording announced itself. Held until
+    // its final pass is queued, too, so an update cannot claim the app in between (see `updates`).
+    let _stopping = state.starting.lock();
     let active = state.recording.lock().take().ok_or_else(|| anyhow!("not recording"))?;
     active.running.store(false, Ordering::Relaxed);
     let id = active.meeting_id.clone();
@@ -379,7 +380,6 @@ pub fn stop(app: &AppHandle) -> Result<Meeting> {
     *state.stopping.lock() = None;
     crate::tray::refresh(app);
     let _ = app.emit("recording-state", false);
-    drop(stopping);
 
     let info = match info {
         Ok(info) => info,
@@ -405,10 +405,30 @@ pub fn stop(app: &AppHandle) -> Result<Meeting> {
 
 /// Run the high-accuracy pass in the background (one at a time).
 pub fn queue_final_pass(app: &AppHandle, meeting_id: String) {
-    let state = app.state::<AppState>();
-    if !state.queued.lock().insert(meeting_id.clone()) {
-        return; // already queued
+    if app.state::<AppState>().queued.lock().insert(meeting_id.clone()) {
+        spawn_final_pass(app, meeting_id);
     }
+}
+
+/// Transcribe a meeting again with the high-accuracy model, unless an update is being installed.
+/// Checked and queued under `queued`, which `updates` holds while it looks for work and claims
+/// the app: either the update waits for this transcription or it is refused.
+pub fn transcribe_again(app: &AppHandle, meeting_id: &str) -> Result<()> {
+    let state = app.state::<AppState>();
+    let mut queued = state.queued.lock();
+    if state.is_updating() {
+        bail!(crate::state::UPDATING);
+    }
+    state.db.set_status(meeting_id, MeetingStatus::Processing, None)?;
+    if queued.insert(meeting_id.to_string()) {
+        drop(queued);
+        spawn_final_pass(app, meeting_id.to_string());
+    }
+    Ok(())
+}
+
+/// Run the final pass of a meeting already added to `queued`, which it leaves when done.
+fn spawn_final_pass(app: &AppHandle, meeting_id: String) {
     let app = app.clone();
     std::thread::Builder::new()
         .name("openmind-final".into())
@@ -585,9 +605,8 @@ pub fn recover(app: &AppHandle) {
 /// Transcribe an existing audio/video file as a new meeting.
 pub fn import_file(app: &AppHandle, path: &std::path::Path) -> Result<Meeting> {
     let state = app.state::<AppState>();
-    if state.is_updating() {
-        bail!(crate::state::UPDATING);
-    }
+    // Until its final pass is queued, an update waits for this import or refuses it.
+    let _importing = state.begin_import()?;
     let samples = openmind_core::audio::import::decode_file(path)?;
     if samples.is_empty() {
         bail!("no audio found in {}", path.display());

@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use openmind_core::audio::Recorder;
 use openmind_core::detect::CalendarEvent;
 use openmind_core::paths::Paths;
@@ -8,7 +8,7 @@ use openmind_core::stt::{self, SpeechEngine};
 use openmind_core::Segment;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -43,6 +43,17 @@ pub struct AppState {
     /// Set while an update downloads and installs. Installing ends by restarting OpenMind, so no
     /// recording, import or new transcription may begin until it is done or has failed.
     pub updating: AtomicBool,
+    /// Files being imported whose final pass is not queued yet (see [`AppState::begin_import`]).
+    importing: AtomicUsize,
+}
+
+/// An import in progress, registered by [`AppState::begin_import`] until this is dropped.
+pub struct Importing<'a>(&'a AppState);
+
+impl Drop for Importing<'_> {
+    fn drop(&mut self) {
+        self.0.importing.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Why a recording, import or transcription can't begin during an update.
@@ -65,6 +76,7 @@ impl AppState {
             queued: Mutex::new(HashSet::new()),
             upcoming: RwLock::new(vec![]),
             updating: AtomicBool::new(false),
+            importing: AtomicUsize::new(0),
         })
     }
 
@@ -103,6 +115,24 @@ impl AppState {
     /// Whether an update is downloading or installing (see [`AppState::updating`]).
     pub fn is_updating(&self) -> bool {
         self.updating.load(Ordering::SeqCst)
+    }
+
+    /// Register an import until its final pass is queued, so that an update waits for it instead
+    /// of restarting OpenMind halfway through. Refused while an update is being installed.
+    /// Checked and registered under `queued`, which `updates` holds while it looks for work and
+    /// claims the app: either the update sees the import or the import sees the update.
+    pub fn begin_import(&self) -> Result<Importing<'_>> {
+        let _queued = self.queued.lock();
+        if self.is_updating() {
+            bail!(UPDATING);
+        }
+        self.importing.fetch_add(1, Ordering::SeqCst);
+        Ok(Importing(self))
+    }
+
+    /// Whether a file is being imported (see [`AppState::begin_import`]).
+    pub fn is_importing(&self) -> bool {
+        self.importing.load(Ordering::SeqCst) > 0
     }
 
     /// Whether this meeting's transcript is about to be replaced (recording, stopping, or a final

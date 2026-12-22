@@ -27,7 +27,9 @@ storage work; a React + TypeScript UI talks to it through Tauri commands and eve
 │            final_pass.rs (VAD chunks → STT → diarize → labels)   │
 │ diarize.rs pyannote segmentation + WeSpeaker clustering          │
 │ storage.rs SQLite + FTS5                                         │
-│ llm.rs     OpenAI-compatible client, map-reduce summaries, chat  │
+│ llm.rs     summaries and chat: prompts, client                   │
+│ llm_server.rs the built-in AI: runs llama.cpp as a helper        │
+│             process                                              │
 │ export.rs  md / txt / srt / vtt / json / docx                    │
 │ models.rs  catalog, SHA-256-verified resumable downloads         │
 │ detect.rs  mic-in-use / call processes / ICS calendars           │
@@ -100,11 +102,33 @@ with any of them.
 
 ## Summaries and chat
 
-`llm.rs` streams from any OpenAI-compatible `/v1/chat/completions` endpoint and strips
-`<think>` blocks from reasoning models. Transcripts longer than the context budget are
-summarised in parts (map), then combined (reduce) into fixed sections: Summary, Key points,
-Decisions, Action items, Open questions. Chat retrieves the most relevant paragraphs with FTS5
-(one meeting, or all meetings for the global "Ask" view).
+`llm.rs` streams from an OpenAI-compatible `/v1/chat/completions` endpoint, the built-in AI's or that
+of a server the user names, and strips `<think>` blocks from reasoning models. Transcripts longer
+than the context budget are summarised in parts (map), then combined (reduce) into fixed sections:
+Summary, Key points, Decisions, Action items, Open questions. The built-in AI reads about an hour of
+conversation in one go, which is faster than parts and loses less. Chat gets the transcript of a short
+meeting, or the most relevant paragraphs found with FTS5 (one meeting, or all meetings for the global
+"Ask" view).
+
+### The built-in AI
+
+`llm_server.rs` runs `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp) with a
+Gemma 4 model from the catalog in `models.rs`. It is a separate process because llama.cpp and
+whisper.cpp each bring their own version of ggml, which can't both be linked into OpenMind.
+
+- It starts with the first request and stops after five idle minutes, when a recording starts or an
+  update installs, and with OpenMind, even if that crashes (it exits when its standard input closes; on
+  Windows a job object ends it as well).
+- It listens on 127.0.0.1 on a free port and answers only requests with a random key made for each
+  start. Its options come from OpenMind alone, not from a llama.cpp the user has installed.
+- It runs at a lower priority than OpenMind, so a recording comes first.
+- It uses Metal on Apple Silicon, Vulkan on Windows, and the processor otherwise, also after it failed
+  on the graphics card.
+
+`scripts/stage-llama-server.mjs` fetches llama.cpp's official build, pinned to a version and its
+SHA-256, and puts the files the server needs into `src-tauri/llm/`; the installers ship them in an `llm`
+folder. **Before moving to a newer build:** llama.cpp stopped publishing builds for Intel Macs after
+b13171, so those would have to stay behind or be built here.
 
 ## Releases
 
@@ -112,4 +136,4 @@ Decisions, Action items, Open questions. Chat retrieves the most relevant paragr
 installers for Windows x64. Every push to `main` publishes them as the next patch version, with
 signed update packages and the `latest.json` manifest that `src-tauri/src/updates.rs` checks
 (see [RELEASING.md](RELEASING.md)). `.github/workflows/ci.yml` runs the unit tests, builds the
-app, and smoke-tests the native speech libraries on all three OSes.
+app, and smoke-tests the native speech libraries and the AI engine on all three OSes.

@@ -28,9 +28,9 @@ and summaries are stored locally. Nothing is uploaded.
   when you stop, the full recording is transcribed again with long context for the best accuracy.
 - **Speaker diarization.** pyannote segmentation + WeSpeaker embeddings label each speaker; your
   own microphone is labelled **You**. Rename speakers or reassign paragraphs in one click.
-- **AI summaries, action items and chat.** Works with any OpenAI-compatible server: run
-  [Ollama](https://ollama.com), LM Studio or llama.cpp locally (default), or use a hosted API if you choose.
-  Ask questions about one meeting or all of them.
+- **AI summaries, action items and chat.** OpenMind downloads an AI model the way it downloads the
+  speech models, and runs it on your computer. Ask questions about one meeting or all of them. To use
+  [Ollama](https://ollama.com), LM Studio or a hosted API instead, connect it in Settings.
 - **Search and export.** Full-text search across every meeting (SQLite FTS5) and export to
   Markdown, Word (.docx), plain text, SRT, WebVTT and JSON.
 - **Meeting detection and calendar.** Notifies you when a call starts (microphone use by Zoom,
@@ -63,7 +63,8 @@ asks before installing it (**Settings → Updates**). Version 0.1.0 can't update
 next version from the links above once.
 
 On first launch OpenMind downloads the speech models you pick (the recommended English set is
-about 520 MB). Every model file is verified against a pinned SHA-256.
+about 520 MB) and offers an AI model for summaries (3.3 or 5.2 GB). Every model file is verified
+against a pinned SHA-256.
 
 **macOS:** builds are ad-hoc signed, not notarised. The first time, right-click OpenMind in
 Applications → **Open**, or run `xattr -dr com.apple.quarantine /Applications/OpenMind.app`.
@@ -107,11 +108,28 @@ pip install "nemo_toolkit[asr]" onnx onnxruntime
 python scripts/export_parakeet_unified_onnx.py --out parakeet-unified-onnx
 ```
 
-## AI summaries with a local LLM
+## AI summaries
 
-1. Install [Ollama](https://ollama.com).
-2. `ollama pull llama3.2:3b` (fast) or `ollama pull qwen3:8b` (better summaries, 16 GB RAM).
-3. In **Settings → AI summaries**, keep `http://localhost:11434/v1` and click **Test connection**.
+Download an AI model in the last step of the first launch, or later in **Settings → Summaries**.
+OpenMind suggests the one that fits your computer's memory:
+
+| AI model | Download | Suggested for | |
+| --- | --- | --- | --- |
+| Gemma 4 E4B | 5.2 GB | 12 GB of memory or more | The better summaries |
+| Gemma 4 E2B | 3.3 GB | Less memory | Writes faster, mixes up details more often |
+
+Both understand many languages. They run on the graphics card of Apple Silicon Macs and of Windows
+PCs, and on the processor of other computers. There a summary takes a few minutes: about 4½ for a
+37-minute meeting with Gemma 4 E4B on 4 CPU cores. The model is in memory only while OpenMind writes
+and for five minutes after that.
+
+### With your own server
+
+Any OpenAI-compatible server works too. For example, with [Ollama](https://ollama.com):
+
+1. `ollama pull llama3.2:3b` (fast) or `ollama pull qwen3:8b` (better summaries, 16 GB RAM).
+2. In **Settings → Summaries**, choose **Ollama, LM Studio or another server**.
+3. Keep `http://localhost:11434/v1`, enter the model's name and click **Test connection**.
 
 Long meetings are summarised in parts and then combined, so small models work too.
 
@@ -122,7 +140,7 @@ Long meetings are summarised in parts and then combined, so small models work to
   `%LOCALAPPDATA%\io.github.etreresearch.openmind` on Windows.
 - Network access is used only to download models from GitHub / Hugging Face, to check GitHub for
   new versions of OpenMind (you can turn this off), to fetch calendar feeds you add, and to reach
-  the LLM server you configure.
+  an LLM server if you configure one. The built-in AI works offline.
 - **Recording laws differ by country and state. Tell participants when you record.**
 
 ## Build from source
@@ -132,12 +150,13 @@ on macOS, Visual Studio 2022 Build Tools with LLVM/Clang on Windows).
 
 ```bash
 npm ci
+node scripts/stage-llama-server.mjs   # fetch the engine of the built-in AI (once)
 npm run tauri dev                     # run in development
 
-# Release build (sherpa-onnx ships as a shared library that must be bundled):
+# Release build (sherpa-onnx ships as a shared library that must be bundled, as is the AI engine):
 cargo build --release -p sherpa-onnx-sys
 node scripts/stage-native-libs.mjs
-npx tauri build --config src-tauri/tauri.native.conf.json
+npx tauri build --config src-tauri/tauri.native.conf.json --config src-tauri/tauri.llm.conf.json
 ```
 
 Published releases are built by GitHub Actions on every push to `main`; see
@@ -157,8 +176,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together
 
 OpenMind is MIT licensed. Models are downloaded at runtime and keep their own licences:
 Parakeet TDT v2/v3 (CC-BY-4.0), Parakeet Unified EN (NVIDIA Open Model License), Whisper (MIT),
-Silero VAD (MIT), pyannote segmentation 3.0 (MIT), WeSpeaker (Apache-2.0). Speech inference uses
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+Silero VAD (MIT), pyannote segmentation 3.0 (MIT), WeSpeaker (Apache-2.0), Gemma 4 (Apache-2.0).
+Speech inference uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp). The installers include
+[llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) for the built-in AI, and on Windows the LLVM
+OpenMP and Microsoft Visual C++ runtimes it needs.
 The interface is set in IBM Plex Sans and IBM Plex Mono (SIL Open Font License), bundled with the app.
 
 OpenMind is an independent project and is not affiliated with TwinMind.

@@ -8,7 +8,10 @@ cd "$root"
 exec > >(tee "$out/log.txt") 2>&1
 
 sw_vers; uname -m; csrutil status; spctl --status
-sudo spctl --global-enable; spctl --status
+# These machines start with Gatekeeper off, and its service only looks at that when it starts.
+sudo spctl --global-enable
+sudo launchctl kickstart -k system/com.apple.security.syspolicy; echo "restarting its service: $?"
+sleep 3; spctl --status
 
 node scripts/stage-llama-server.mjs
 clang -O1 -w -o /tmp/toy scripts/mac-check/toy.c
@@ -42,58 +45,47 @@ P
 
 attribute() { printf '%s;%x;Safari;%s' "$1" "$(date +%s)" "$(uuidgen)"; }
 flags() { xattr -p com.apple.quarantine "$1" 2>/dev/null || echo none; }
-approve() {
-  local v; v=$(flags "$1")
-  xattr -w com.apple.quarantine "$(printf '%04x' $((0x${v%%;*} | 0x40)));${v#*;}" "$1"
+
+# The engine outside an app, with signatures of its own and marked as downloaded.
+loose() {
+  local dir=/tmp/gk/loose-$1 f
+  mkdir -p "$dir"; cp src-tauri/llm/* "$dir/"
+  for f in "$dir"/*; do
+    case $f in *LICENSE) ;; *) codesign --force --sign - --identifier "loose.$1.$(basename "$f")" "$f" 2>/dev/null;; esac
+  done
+  xattr -r -w com.apple.quarantine "$(attribute 0083)" "$dir"
 }
 
 try() {
-  local app=/Applications/$1.app log=/tmp/gk/$1.txt shot=$1${2:-} i
-  echo "### $shot"
+  local app=/Applications/$1.app log=/tmp/gk/$1.txt i
+  echo "### $1"
   echo "app $(flags "$app") / program $(flags "$app/Contents/MacOS/Toy") / engine $(flags "$app/Contents/Resources/llm/llama-server")"
   open "$app"
-  for i in $(seq 1 80); do
+  for i in $(seq 1 "$2"); do
     sleep 1
     grep -q "RESULT done" "$log" 2>/dev/null && break
-    [ "$i" = 10 ] && screencapture -x "$out/$shot-10s.png"
-    [ "$i" = 20 ] && [ ! -f "$log" ] && break
+    case $i in 4|10|24) screencapture -x "$out/$1-${i}s.png";; esac
   done
-  screencapture -x "$out/$shot-end.png"
+  screencapture -x "$out/$1-end.png"
   grep RESULT "$log" 2>/dev/null || echo "RESULT app: did not start"
-  cp "$log" "$out/$shot.txt" 2>/dev/null
+  cp "$log" "$out/$1.txt" 2>/dev/null
   killall CoreServicesUIAgent Toy 2>/dev/null
 }
 
-# 1. Never downloaded: everything has to work.
-make /Applications Plain
-try Plain
+# 1. Downloaded and not approved: macOS has to stop the app, or the check isn't on and nothing here counts.
+make /Applications Blocked
+xattr -r -w com.apple.quarantine "$(attribute 0183)" /Applications/Blocked.app
+try Blocked 12
 
-# 2. As after a normal installation: a disk image from the browser, copied with Finder.
-make /tmp/dmg Installed
-hdiutil create -quiet -volname Installed -srcfolder /tmp/dmg -ov -format UDZO /tmp/Installed.dmg
-xattr -w com.apple.quarantine "$(attribute 0083)" /tmp/Installed.dmg
-open /tmp/Installed.dmg
-for i in $(seq 1 20); do [ -d /Volumes/Installed/Installed.app ] && break; sleep 1; done
-screencapture -x "$out/disk-image.png"
-mount | grep Installed
-osascript -e 'tell application "Finder" to duplicate item "Installed.app" of disk "Installed" to folder "Applications" of startup disk with replacing'
-xattr -lr /Applications/Installed.app | cut -c1-160 | head -30
-try Installed -first
-open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
-sleep 6; screencapture -x "$out/settings.png"
-osascript -e 'tell application "System Events" to get name of every process whose background only is false'
-killall "System Settings" 2>/dev/null
-approve /Applications/Installed.app
-try Installed -approved
+# 2. Never downloaded, like after an update by OpenMind itself.
+make /Applications Plain; loose Plain
+try Plain 100
 
-# 3. and 4. The approval on the app alone, and on every file in it.
-make /Applications ApprovedApp
-xattr -r -w com.apple.quarantine "$(attribute 0083)" /Applications/ApprovedApp.app
-approve /Applications/ApprovedApp.app
-try ApprovedApp
-make /Applications ApprovedFiles
-xattr -r -w com.apple.quarantine "$(attribute 00c3)" /Applications/ApprovedFiles.app
-try ApprovedFiles
+# 3. Downloaded, moved to Applications and approved by the user, which marks the app but not the files in it.
+make /Applications Approved; loose Approved
+xattr -r -w com.apple.quarantine "$(attribute 0183)" /Applications/Approved.app
+xattr -w com.apple.quarantine "$(attribute 01c3)" /Applications/Approved.app
+try Approved 100
 
-sudo log show --last 14m --style compact --info --debug --predicate 'process == "syspolicyd" OR process == "CoreServicesUIAgent" OR (process == "kernel" AND (eventMessage CONTAINS[c] "quarantine" OR eventMessage CONTAINS "AppleSystemPolicy" OR eventMessage CONTAINS[c] "security policy"))' > "$out/system.txt"
-wc -l "$out/system.txt"
+sudo log show --last 8m --style compact --info --debug --predicate 'process == "syspolicyd" OR (process == "kernel" AND eventMessage CONTAINS "AppleSystemPolicy")' | grep -v "xpc.activity\|xpc:connection\|BootPolicy" > "$out/system.txt"
+wc -l "$out/system.txt"; grep -c "syspolicy.exec" "$out/system.txt"

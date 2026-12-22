@@ -16,7 +16,7 @@ static int _NSGetExecutablePath(char *p, uint32_t *n) { ssize_t r = readlink("/p
 #endif
 extern char **environ;
 
-static void run(FILE *f, const char *what, char *const argv[]) {
+static void run(FILE *f, const char *what, int limit, char *const argv[]) {
   posix_spawn_file_actions_t to_file;
   posix_spawn_file_actions_init(&to_file);
   posix_spawn_file_actions_adddup2(&to_file, fileno(f), 1);
@@ -25,7 +25,7 @@ static void run(FILE *f, const char *what, char *const argv[]) {
   pid_t pid;
   int error = posix_spawn(&pid, argv[0], &to_file, NULL, argv, environ);
   if (error) { fprintf(f, "RESULT %s: cannot start: %s\n", what, strerror(error)); return; }
-  for (int i = 0; i < 150; i++) {
+  for (int i = 0; i < limit * 10; i++) {
     int status;
     if (waitpid(pid, &status, WNOHANG) == pid) {
       if (WIFEXITED(status)) fprintf(f, "RESULT %s: exit %d after %.1f s\n", what, WEXITSTATUS(status), i / 10.0);
@@ -34,36 +34,32 @@ static void run(FILE *f, const char *what, char *const argv[]) {
     }
     usleep(100000);
   }
-  fprintf(f, "RESULT %s: still held up after 15 s\n", what);
+  fprintf(f, "RESULT %s: still held up after %d s\n", what, limit);
   kill(pid, SIGKILL);
 }
 
 int main(void) {
-  char exe[4096], buffer[4096], name[256], out[512], llm[4096], engine[4200], copy[5000], copied[600];
+  char exe[4096], buffer[4096], name[256], out[512], inside[4200], loose[4200];
   uint32_t size = sizeof exe;
   _NSGetExecutablePath(exe, &size);
   strcpy(buffer, exe);
-  char *contents = dirname(dirname(buffer));  // …/Name.app/Contents
-  snprintf(llm, sizeof llm, "%s/Resources/llm", contents);
+  char *contents = dirname(dirname(buffer));  // .../Name.app/Contents
+  snprintf(inside, sizeof inside, "%s/Resources/llm/llama-server", contents);
   char *app = basename(dirname(contents));
   snprintf(name, sizeof name, "%.*s", (int)strcspn(app, "."), app);
   snprintf(out, sizeof out, "/tmp/gk/%s.txt", name);
+  snprintf(loose, sizeof loose, "/tmp/gk/loose-%s/llama-server", name);
   FILE *f = fopen(out, "a");
   if (!f) return 1;
   setvbuf(f, NULL, _IONBF, 0);
   fprintf(f, "RESULT app: started from %s\n", exe);
-
-  snprintf(engine, sizeof engine, "%s/llama-server", llm);
-  run(f, "engine", (char *[]){"/usr/bin/nice", "-n", "10", engine, "--list-devices", NULL});
-  // Two ways out if that is blocked: run a copy that OpenMind writes itself, or clear the attribute.
-  snprintf(copied, sizeof copied, "/tmp/gk/copy-%s", name);
-  snprintf(copy, sizeof copy, "mkdir -p '%s' && cd '%s' && for x in *; do cat \"$x\" > '%s'/\"$x\"; done; chmod +x '%s'/llama-server", copied, llm, copied, copied);
-  run(f, "copying", (char *[]){"/bin/sh", "-c", copy, NULL});
-  snprintf(engine, sizeof engine, "%s/llama-server", copied);
-  run(f, "copied engine", (char *[]){"/usr/bin/nice", "-n", "10", engine, "--list-devices", NULL});
-  run(f, "clearing", (char *[]){"/usr/bin/xattr", "-dr", "com.apple.quarantine", llm, NULL});
-  snprintf(engine, sizeof engine, "%s/llama-server", llm);
-  run(f, "cleared engine", (char *[]){"/usr/bin/nice", "-n", "10", engine, "--list-devices", NULL});
+  // The question: may the app start the engine inside its own bundle?
+  run(f, "engine inside the app", 20, (char *[]){"/usr/bin/nice", "-n", "10", inside, "--version", NULL});
+  // The control: the same engine, downloaded, but not part of an app. macOS has to stop this one.
+  run(f, "engine outside the app", 12, (char *[]){"/usr/bin/nice", "-n", "10", loose, "--version", NULL});
+  // How long the graphics chip takes to get ready the first time, and the second time.
+  run(f, "first use of the graphics chip", 60, (char *[]){"/usr/bin/nice", "-n", "10", inside, "--list-devices", NULL});
+  run(f, "second use of the graphics chip", 60, (char *[]){"/usr/bin/nice", "-n", "10", inside, "--list-devices", NULL});
   fprintf(f, "RESULT done\n");
   return 0;
 }

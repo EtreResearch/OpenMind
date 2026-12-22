@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorText, type AutoStopEvent, type Meeting, type ModelStatus, type Settings } from "./api";
+import { useDownloadEvents } from "./downloads";
 import { cx, useEvent } from "./util";
 import Sidebar from "./components/Sidebar";
 import Toasts, { type Toast } from "./components/Toasts";
@@ -56,6 +57,7 @@ export default function App() {
 
   const reloadModels = useCallback(async () => setModels(await api.listModels()), []);
   const reloadMeetings = useCallback(async () => setMeetings(await api.listMeetings()), []);
+  useDownloadEvents(reloadModels);
 
   useEffect(() => {
     (async () => {

@@ -505,6 +505,11 @@ impl Db {
         Ok(())
     }
 
+    /// Whether any meeting has a summary.
+    pub fn has_summaries(&self) -> Result<bool> {
+        Ok(self.conn.lock().query_row("SELECT EXISTS(SELECT 1 FROM summaries)", [], |r| r.get(0))?)
+    }
+
     pub fn summary(&self, meeting_id: &str) -> Result<Option<Summary>> {
         Ok(self
             .conn

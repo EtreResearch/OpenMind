@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { AppContext } from "../App";
-import { api, errorText, type ChatMessage } from "../api";
+import { api, errorText, type AiStage, type ChatMessage } from "../api";
+import { AiModelNeeded, needsAiModel, stageLabel } from "../components/AiModel";
 import { Icon } from "../components/Icon";
 import { INSTALLING_HINT } from "../components/Updates";
 import { cx, useEvent } from "../util";
@@ -18,6 +19,7 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState<string | null>(null);
+  const [stage, setStage] = useState<AiStage | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -26,6 +28,11 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
 
   useEvent("chat-token", (t) => {
     if (t.meeting_id === meetingId) setPending((p) => (p ?? "") + t.token);
+  });
+  useEvent("chat-stage", (s) => {
+    if (s.meeting_id !== meetingId) return;
+    setPending((p) => p ?? "");
+    setStage(s);
   });
   // The answer may finish after this view was closed and reopened: reload from the database.
   useEvent("chat-done", (d) => {
@@ -47,6 +54,7 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
       { id: -Date.now(), meeting_id: meetingId, role: "user", content: question, created_at: new Date().toISOString() },
     ]);
     setPending("");
+    setStage(null);
     try {
       await api.ask(meetingId, question);
       setMessages(await api.getChat(meetingId));
@@ -64,7 +72,9 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
     setMessages([]);
   };
 
-  if (!ctx.settings.llm.enabled) {
+  // Earlier answers stay readable without a model.
+  const missing = needsAiModel(ctx) && messages.length === 0;
+  if (!ctx.settings.llm.enabled || missing) {
     return (
       <div className={cx(!embedded && "page")}>
         {!embedded && (
@@ -72,16 +82,19 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
             <h1 className="page-title">Ask your meetings</h1>
           </header>
         )}
-        <div className="empty">
-          <strong>Chat needs a language model</strong>
-          <p>
-            Questions are answered from your transcripts by a model such as Ollama or LM Studio running on this computer,
-            or any OpenAI-compatible service you choose.
-          </p>
-          <button className="btn" onClick={() => ctx.navigate({ kind: "settings", section: "ai" })}>
-            Set up summaries and chat
-          </button>
-        </div>
+        {missing ? (
+          <AiModelNeeded ctx={ctx} title="Ask needs an AI model">
+            It answers questions from your transcripts. It runs on this computer, so they never leave it.
+          </AiModelNeeded>
+        ) : (
+          <div className="empty">
+            <strong>Ask is off</strong>
+            <p>An AI model on this computer can answer questions from your transcripts. Turn it on in Settings.</p>
+            <button className="btn" onClick={() => ctx.navigate({ kind: "settings", section: "ai" })}>
+              Set up summaries and chat
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -136,10 +149,11 @@ export default function AskView({ ctx, meetingId, embedded }: { ctx: AppContext;
             {pending ? (
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{pending}</ReactMarkdown>
             ) : (
-              <span className="typing">
+              <span className="typing" role="status">
                 <i />
                 <i />
                 <i />
+                {stage && <span className="stage">{stageLabel(stage, meetingId ? "the transcript" : "your meetings")}</span>}
               </span>
             )}
           </div>

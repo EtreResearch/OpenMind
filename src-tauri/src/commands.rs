@@ -2,7 +2,7 @@
 
 use openmind_core::detect::CalendarEvent;
 use openmind_core::export::{self, ExportInput, Format};
-use openmind_core::llm::{self, LlmClient, Message};
+use openmind_core::llm::{self, LlmClient, Message, Update};
 use openmind_core::models::{self, ModelStatus};
 use openmind_core::settings::Settings;
 use openmind_core::storage::{ChatMessage, Meeting, SearchHit, StoredSegment, Summary};
@@ -10,8 +10,8 @@ use openmind_core::{audio, Segment};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::recording::{self, ErrorPayload, TokenPayload};
-use crate::state::AppState;
+use crate::recording::{self, ErrorPayload, StagePayload, TokenPayload};
+use crate::state::{AppState, Draft};
 
 pub type CmdResult<T> = Result<T, String>;
 
@@ -108,6 +108,7 @@ pub async fn download_model(app: AppHandle, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn delete_model(state: State<AppState>, id: String) -> CmdResult<()> {
     state.drop_engine(&id);
+    state.ai.release(&state.paths.model_dir(&id)).map_err(err)?;
     models::delete(&state.paths, &id).map_err(err)
 }
 
@@ -186,6 +187,8 @@ pub struct MeetingDetail {
     meeting: Meeting,
     segments: Vec<StoredSegment>,
     summary: Option<Summary>,
+    /// The summary being written right now.
+    draft: Option<Draft>,
     processing: bool,
 }
 
@@ -200,6 +203,7 @@ pub fn get_meeting(state: State<AppState>, id: String) -> CmdResult<MeetingDetai
         meeting: state.db.meeting(&id).map_err(err)?,
         segments: state.db.segments(&id).map_err(err)?,
         summary: state.db.summary(&id).map_err(err)?,
+        draft: state.draft(&id),
         processing: state.queued.lock().contains(&id),
     })
 }
@@ -355,10 +359,13 @@ pub async fn ask(app: AppHandle, meeting_id: Option<String>, question: String) -
         .collect();
     state.db.add_chat_message(meeting_id.as_deref(), "user", &question).map_err(err)?;
     let result = async {
-        let client = LlmClient::new(state.settings().llm)?;
-        let (app_t, mid) = (app.clone(), meeting_id.clone());
-        let answer = llm::answer(&client, &state.db, meeting_id.as_deref(), &question, &history, move |t| {
-            let _ = app_t.emit("chat-token", TokenPayload { meeting_id: mid.clone(), token: t.to_string() });
+        let client = state.llm()?;
+        let answer = llm::answer(&client, &state.db, meeting_id.as_deref(), &question, &history, |update| {
+            let meeting_id = meeting_id.clone();
+            let _ = match update {
+                Update::Stage(stage) => app.emit("chat-stage", StagePayload { meeting_id, stage }),
+                Update::Token(t) => app.emit("chat-token", TokenPayload { meeting_id, token: t.into() }),
+            };
         })
         .await?;
         state.db.add_chat_message(meeting_id.as_deref(), "assistant", &answer)

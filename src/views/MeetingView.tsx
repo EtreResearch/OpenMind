@@ -5,7 +5,17 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { AppContext } from "../App";
-import { api, errorText, type ExportFormat, type MeetingDetail, type ProcessingEvent, type Segment } from "../api";
+import {
+  api,
+  errorText,
+  type ExportFormat,
+  type MeetingDetail,
+  type ProcessingEvent,
+  type Segment,
+  type Summary,
+  type SummaryDraft,
+} from "../api";
+import { AiModelNeeded, builtInModel, needsAiModel, stageLabel } from "../components/AiModel";
 import { Icon } from "../components/Icon";
 import { MenuButton } from "../components/Menu";
 import { EditableTitle } from "../components/Rename";
@@ -31,13 +41,14 @@ const EXPORTS: { format: ExportFormat; label: string }[] = [
   { format: "json", label: "JSON (.json)" },
 ];
 
+const NEW_DRAFT: SummaryDraft = { stage: null, text: "" };
+
 export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext; meetingId: string; seek?: number }) {
   const toast = ctx.toast;
   const [detail, setDetail] = useState<MeetingDetail | null>(null);
   const [tab, setTab] = useState<Tab>(seek !== undefined || !ctx.settings.llm.enabled ? "transcript" : "summary");
   const [progress, setProgress] = useState<ProcessingEvent | null>(null);
-  const [summaryDraft, setSummaryDraft] = useState<string | null>(null);
-  const [summaryStage, setSummaryStage] = useState<string | null>(null);
+  const [draft, setDraft] = useState<SummaryDraft | null>(null);
   const [time, setTime] = useState(0);
   const [notes, setNotes] = useState("");
   const audio = useRef<HTMLAudioElement>(null);
@@ -48,6 +59,7 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
     try {
       const d = await api.getMeeting(meetingId);
       setDetail(d);
+      setDraft(d.draft);
       setNotes((n) => (notesTimer.current ? n : d.meeting.notes));
       if (!d.processing) setProgress(null);
     } catch (e) {
@@ -63,24 +75,14 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
   useEvent("processing", (p) => p.meeting_id === meetingId && setProgress(p));
   useEvent("summary-start", (id) => {
     if (id !== meetingId) return;
-    setSummaryDraft("");
-    setSummaryStage(null);
+    setDraft(NEW_DRAFT);
     setTab("summary");
   });
-  useEvent("summary-stage", (s) => {
-    if (s.meeting_id === meetingId) setSummaryStage(`Reading part ${s.part + 1} of ${s.parts}…`);
+  useEvent("summary-stage", (stage) => {
+    if (stage.meeting_id === meetingId) setDraft((d) => ({ ...(d ?? NEW_DRAFT), stage }));
   });
   useEvent("summary-token", (t) => {
-    if (t.meeting_id !== meetingId) return;
-    setSummaryStage(null);
-    setSummaryDraft((d) => (d ?? "") + t.token);
-  });
-  useEvent("summary-error", (e) => e.meeting_id === meetingId && setSummaryDraft(null));
-  useEvent("summary-done", (id) => {
-    if (id !== meetingId) return;
-    setSummaryDraft(null);
-    setSummaryStage(null);
-    load();
+    if (t.meeting_id === meetingId) setDraft((d) => ({ stage: null, text: (d?.text ?? "") + t.token }));
   });
 
   // Coming from a search hit: show that paragraph, and cue the audio there once it is loaded.
@@ -145,14 +147,13 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
   };
 
   const summarize = async () => {
-    setSummaryDraft("");
+    setDraft(NEW_DRAFT);
     try {
       await api.summarize(m.id);
-      setSummaryDraft(null);
-      load();
     } catch (e) {
-      setSummaryDraft(null);
       ctx.toast(`Summary failed: ${errorText(e)}`, "error");
+    } finally {
+      load();
     }
   };
 
@@ -299,10 +300,8 @@ export default function MeetingView({ ctx, meetingId, seek }: { ctx: AppContext;
         {tab === "summary" && (
           <SummaryTab
             ctx={ctx}
-            markdown={summaryDraft ?? detail.summary?.markdown ?? null}
-            streaming={summaryDraft !== null}
-            stage={summaryStage}
-            model={detail.summary?.model}
+            summary={detail.summary}
+            draft={draft}
             hasTranscript={detail.segments.length > 0}
             onGenerate={summarize}
           />
@@ -351,21 +350,21 @@ function MeetingSkeleton() {
 
 function SummaryTab(props: {
   ctx: AppContext;
-  markdown: string | null;
-  streaming: boolean;
-  stage: string | null;
-  model?: string;
+  summary: Summary | null;
+  draft: SummaryDraft | null;
   hasTranscript: boolean;
   onGenerate: () => void;
 }) {
-  const { ctx, markdown, streaming, stage, model, hasTranscript, onGenerate } = props;
-  if (!ctx.settings.llm.enabled) {
+  const { ctx, summary, draft, hasTranscript, onGenerate } = props;
+  const { llm } = ctx.settings;
+  const missing = needsAiModel(ctx);
+  if (!llm.enabled) {
     return (
       <div className="empty">
         <strong>Summaries are off</strong>
         <p>
-          OpenMind writes summaries and action items with a language model running on this computer, such as Ollama or
-          LM Studio. Turn it on in Settings once one is installed.
+          An AI model on this computer can write the key points, decisions and action items of your meetings. Turn it on
+          in Settings.
         </p>
         <button className="btn" onClick={() => ctx.navigate({ kind: "settings", section: "ai" })}>
           Set up summaries
@@ -373,13 +372,22 @@ function SummaryTab(props: {
       </div>
     );
   }
-  if (!markdown && !streaming) {
+  if (!summary && !draft && missing) {
+    return (
+      <AiModelNeeded ctx={ctx} title="Summaries need an AI model">
+        It writes down the key points, decisions and action items of your meetings. It runs on this computer, so
+        transcripts never leave it.
+      </AiModelNeeded>
+    );
+  }
+  if (!summary && !draft) {
+    const model = llm.provider === "built_in" ? builtInModel(ctx.models, llm)?.name : `${llm.model} at ${llm.base_url}`;
     return (
       <div className="empty">
         <strong>No summary yet</strong>
         <p>
           {hasTranscript
-            ? `${ctx.settings.llm.model} at ${ctx.settings.llm.base_url} reads the transcript and your notes and writes the key points, decisions and action items.`
+            ? `${model} reads the transcript and your notes and writes the key points, decisions and action items.`
             : "A summary can be written once there is a transcript."}
         </p>
         <button
@@ -393,35 +401,42 @@ function SummaryTab(props: {
       </div>
     );
   }
+  const markdown = draft ? draft.text : (summary?.markdown ?? "");
   return (
     <div className="summary">
-      {stage && <p className="muted">{stage}</p>}
-      {streaming && !markdown && !stage && (
+      {draft && !markdown && (
         <div aria-busy="true">
+          <p className="stage" role="status">
+            {draft.stage && stageLabel(draft.stage, "the transcript")}
+          </p>
           {[70, 88, 64].map((w, i) => (
             <div key={i} className="skeleton" style={{ height: 14, width: `${w}%`, maxWidth: "60ch", marginTop: i ? 14 : 4 }} />
           ))}
         </div>
       )}
       <div className="prose">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown ?? ""}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{markdown}</ReactMarkdown>
       </div>
-      {!streaming && (
+      {!draft && summary && (
         <div className="summary-foot">
-          <span className="grow">{model && `Written by ${model}`}</span>
+          <span className="grow">{summary.model && `Written by ${summary.model}`}</span>
           <button
             className="btn small"
-            onClick={() =>
-              navigator.clipboard.writeText(markdown ?? "").then(() => ctx.toast("Summary copied.", "success"))
-            }
+            onClick={() => navigator.clipboard.writeText(markdown).then(() => ctx.toast("Summary copied.", "success"))}
           >
             <Icon name="copy" /> Copy
           </button>
           <button
             className="btn small"
             onClick={onGenerate}
-            disabled={ctx.updates.installing}
-            title={ctx.updates.installing ? INSTALLING_HINT : undefined}
+            disabled={missing || ctx.updates.installing}
+            title={
+              ctx.updates.installing
+                ? INSTALLING_HINT
+                : missing
+                  ? "Download an AI model in Settings → Summaries first"
+                  : undefined
+            }
           >
             <Icon name="refresh" /> Write again
           </button>

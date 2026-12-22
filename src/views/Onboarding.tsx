@@ -1,19 +1,22 @@
 import { useEffect, useState } from "react";
 import type { AppContext } from "../App";
-import { api, errorText, type AppInfo } from "../api";
+import { api, errorText, type AppInfo, type ModelStatus } from "../api";
 import { Icon, Mark } from "../components/Icon";
 import ModelManager from "../components/ModelManager";
+import { useDownloads } from "../downloads";
 import { bytes } from "../util";
 
 const STEPS = ["Welcome", "Speech models", "Audio", "AI summaries"];
+
+const isAi = (m: ModelStatus) => m.kind === "llm";
+const isSpeech = (m: ModelStatus) => !isAi(m);
 
 export default function Onboarding({ ctx }: { ctx: AppContext }) {
   const [step, setStep] = useState(0);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [devices, setDevices] = useState<string[]>([]);
   const [downloading, setDownloading] = useState(false);
-  const [llmStatus, setLlmStatus] = useState<"idle" | "checking" | "ok" | "missing">("idle");
-  const [llmModels, setLlmModels] = useState<string[]>([]);
+  const downloads = useDownloads();
   const s = ctx.settings;
 
   useEffect(() => {
@@ -21,7 +24,7 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
     api.listAudioDevices().then(setDevices).catch(() => {});
   }, []);
 
-  const recommended = ctx.models.filter((m) => m.recommended);
+  const recommended = ctx.models.filter((m) => m.recommended && isSpeech(m));
   const missing = recommended.filter((m) => !m.installed);
   const totalSize = missing.reduce((n, m) => n + m.download_size, 0);
 
@@ -41,24 +44,6 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
       setDownloading(false);
     }
   };
-
-  const checkLlm = async () => {
-    setLlmStatus("checking");
-    try {
-      const list = await api.llmModels(s.llm.base_url, s.llm.api_key);
-      setLlmModels(list);
-      setLlmStatus("ok");
-      if (list.length > 0 && !list.includes(s.llm.model)) {
-        await ctx.saveSettings({ ...s, llm: { ...s.llm, model: list[0] } });
-      }
-    } catch {
-      setLlmStatus("missing");
-    }
-  };
-
-  useEffect(() => {
-    if (step === 3 && llmStatus === "idle") checkLlm();
-  });
 
   const finish = () => ctx.saveSettings({ ...s, onboarded: true });
 
@@ -120,7 +105,7 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
               </p>
             )}
             <div className="scroll-box">
-              <ModelManager ctx={ctx} />
+              <ModelManager ctx={ctx} filter={isSpeech} />
             </div>
           </div>
         )}
@@ -175,35 +160,17 @@ export default function Onboarding({ ctx }: { ctx: AppContext }) {
           <div className="step">
             <h2>AI summaries (optional)</h2>
             <p>
-              Summaries, action items and chat use a local language model through any OpenAI-compatible server. The
-              easiest option is <strong>Ollama</strong>.
+              After each meeting, an AI model can write down the key points, decisions and action items, name the
+              meeting, and answer your questions about it. Like the speech models, it is downloaded once and then runs
+              on this computer.
             </p>
-            {llmStatus === "checking" && <p className="muted">Looking for a server at {s.llm.base_url}…</p>}
-            {llmStatus === "ok" && (
-              <p className="ok-line">
-                <Icon name="check" /> Found a server with {llmModels.length} model{llmModels.length === 1 ? "" : "s"}
-                {llmModels.length > 0 && ` (using ${llmModels.includes(s.llm.model) ? s.llm.model : llmModels[0]})`}.
-              </p>
+            <ModelManager ctx={ctx} filter={isAi} />
+            {ctx.models.some((m) => isAi(m) && downloads.has(m.id)) && (
+              <p>You can start using OpenMind now. The download continues in the background.</p>
             )}
-            {llmStatus === "missing" && (
-              <div className="notice" style={{ display: "block" }}>
-                <p>No server found at {s.llm.base_url}. To turn on summaries:</p>
-                <ol>
-                  <li>
-                    Install Ollama from <code>ollama.com</code>.
-                  </li>
-                  <li>
-                    Run <code>ollama pull llama3.2:3b</code> (or <code>qwen3:8b</code> for better quality on 16 GB+).
-                  </li>
-                  <li>
-                    <button className="btn small" onClick={checkLlm}>
-                      Check again
-                    </button>
-                  </li>
-                </ol>
-                <p className="muted small">You can also do this later in Settings → Summaries.</p>
-              </div>
-            )}
+            <p className="muted small">
+              You can also do this later in Settings → Summaries, or connect Ollama or LM Studio there.
+            </p>
           </div>
         )}
 

@@ -1,7 +1,7 @@
 //! Model catalog and downloader.
 //!
-//! Models are fetched once (on first run or when the user picks them in Settings), verified
-//! against a pinned SHA-256, unpacked into `<data>/models/<id>/` and then used fully offline.
+//! Speech and AI models are fetched once (on first run or when the user picks them in Settings),
+//! verified against a pinned SHA-256, unpacked into `<data>/models/<id>/` and then used fully offline.
 //! Users can also import a model folder they produced themselves (e.g. Parakeet Unified
 //! exported with `scripts/export_parakeet_unified_onnx.py`).
 
@@ -25,6 +25,8 @@ pub enum ModelKind {
     Segmentation,
     /// Speaker embedding (diarization).
     Embedding,
+    /// AI model: summaries, action items, meeting names and Ask.
+    Llm,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub enum Engine {
     Whisper,
     /// Plain ONNX model used directly by sherpa-onnx (VAD, diarization).
     SherpaOnnx,
+    /// GGUF language model run by the bundled llama.cpp server (see [`crate::llm_server`]).
+    LlamaCpp,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -231,6 +235,45 @@ pub static CATALOG: &[ModelSpec] = &[
         recommended: true,
         speed_hint: "",
     },
+    // AI models, best first: without a choice in Settings, the first installed one is used. Links
+    // name a commit, so a re-uploaded file can't fail its checksum after a long download. `list`
+    // decides which one is recommended, by this computer's memory.
+    ModelSpec {
+        id: "gemma-4-e4b",
+        name: "Gemma 4 E4B",
+        kind: ModelKind::Llm,
+        engine: Engine::LlamaCpp,
+        description: "Google's open model. The most accurate summaries and answers, for computers with 12 GB of \
+                      memory or more.",
+        languages: &["multi"],
+        license: "Apache-2.0",
+        files: &[ModelFile {
+            url: "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf",
+            sha256: "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee",
+            size: 5_154_941_280,
+            archive: false,
+        }],
+        recommended: false,
+        speed_hint: "",
+    },
+    ModelSpec {
+        id: "gemma-4-e2b",
+        name: "Gemma 4 E2B",
+        kind: ModelKind::Llm,
+        engine: Engine::LlamaCpp,
+        description: "The smaller Gemma. About twice as fast and fine with 8 GB of memory, but it misses or \
+                      mixes up details more often.",
+        languages: &["multi"],
+        license: "Apache-2.0",
+        files: &[ModelFile {
+            url: "https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/675cff42a74c774d6cb76f76d8eacb49b48c9b93/gemma-4-E2B_q4_0-it.gguf",
+            sha256: "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
+            size: 3_349_516_256,
+            archive: false,
+        }],
+        recommended: false,
+        speed_hint: "",
+    },
 ];
 
 /// Full download URL for a catalog file (relative paths are sherpa-onnx GitHub release assets).
@@ -262,10 +305,11 @@ pub fn is_installed(paths: &Paths, id: &str) -> bool {
 }
 
 pub fn list(paths: &Paths) -> Vec<ModelStatus> {
+    let suggested_llm = recommended_llm(total_memory());
     CATALOG
         .iter()
         .map(|s| ModelStatus {
-            spec: s.clone(),
+            spec: ModelSpec { recommended: s.recommended || s.id == suggested_llm, ..s.clone() },
             installed: is_installed(paths, s.id),
             importable: s.files.is_empty(),
             download_size: s.download_size(),
@@ -283,12 +327,98 @@ pub fn diarization_ids() -> &'static [&'static str] {
     &["pyannote-segmentation-3.0", "wespeaker-resnet34"]
 }
 
+/// The AI model to suggest on a computer with this many bytes of memory.
+pub fn recommended_llm(total_memory: u64) -> &'static str {
+    // Computers sold with 16 GB report a little less, and one with 12 GB has room as well.
+    if total_memory >= 11 << 30 {
+        "gemma-4-e4b"
+    } else {
+        "gemma-4-e2b"
+    }
+}
+
+/// Physical memory of this computer in bytes; `0` if it can't be read.
+fn total_memory() -> u64 {
+    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let Ok(mut sys) = sysinfo::System::new() else { return 0 };
+        sys.refresh_memory();
+        sys.total_memory()
+    })
+}
+
+/// The AI model to write with: the preferred one if it is installed, else the best installed one.
+pub fn installed_llm(paths: &Paths, preferred: Option<&str>) -> Option<&'static ModelSpec> {
+    let mut installed = CATALOG.iter().filter(|m| m.kind == ModelKind::Llm && is_installed(paths, m.id));
+    installed.clone().find(|m| Some(m.id) == preferred).or_else(|| installed.next())
+}
+
+/// The GGUF file of an installed AI model.
+pub fn llm_file(paths: &Paths, id: &str) -> Result<PathBuf> {
+    find_file(&paths.model_dir(id), |n| n.ends_with(".gguf"))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadProgress {
     pub model_id: String,
     pub downloaded: u64,
     pub total: u64,
     pub stage: &'static str,
+}
+
+fn file_name(url: &str) -> String {
+    url.rsplit('/').next().unwrap_or("model.bin").to_string()
+}
+
+/// Where a file is kept until it is complete, so that a later download resumes it.
+fn part_path(paths: &Paths, id: &str, name: &str) -> PathBuf {
+    paths.models_dir().join(format!("{id}--{name}.part"))
+}
+
+/// Refuse a download that would fill the disk, instead of failing gigabytes into it.
+fn ensure_space(paths: &Paths, spec: &ModelSpec) -> Result<()> {
+    let have: u64 = spec
+        .files
+        .iter()
+        .filter_map(|f| std::fs::metadata(part_path(paths, spec.id, &file_name(&resolve_url(f.url)))).ok())
+        .map(|m| m.len())
+        .sum();
+    let missing = spec.download_size().saturating_sub(have);
+    match free_space(&paths.models_dir()) {
+        Some(free) if free < missing + missing / 10 => bail!(
+            "not enough free disk space. {} needs {} and there is only {} left",
+            spec.name,
+            gigabytes(missing),
+            gigabytes(free)
+        ),
+        _ => Ok(()),
+    }
+}
+
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// Free space on the disk that holds `path`, if this computer can tell.
+fn free_space(path: &Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    let holds_it = disks.iter().filter(|d| path.starts_with(d.mount_point()));
+    holds_it.max_by_key(|d| d.mount_point().as_os_str().len()).map(|d| d.available_space())
+}
+
+/// Why a download failed, short enough for a message: links to models are long.
+fn explain(e: reqwest::Error, url: &str) -> anyhow::Error {
+    let host = url.split('/').nth(2).unwrap_or(url);
+    if let Some(status) = e.status() {
+        return anyhow!("{host} answered {status}");
+    }
+    let unreachable = e.is_connect();
+    let e = anyhow::Error::from(e);
+    if unreachable {
+        return anyhow!("{host} can't be reached. Check the internet connection and try again. ({})", e.root_cause());
+    }
+    log::warn!("download of {url}: {e:#}");
+    anyhow!("the connection was lost. Download it again to continue where it stopped.")
 }
 
 /// Download, verify and unpack a catalog model. Resumes partially downloaded files.
@@ -303,13 +433,14 @@ pub async fn download(paths: &Paths, id: &str, mut on_progress: impl FnMut(Downl
     let dir = paths.model_dir(id);
     std::fs::create_dir_all(&dir)?;
     let total = spec.download_size();
+    ensure_space(paths, spec)?;
     let client = reqwest::Client::builder().user_agent(concat!("OpenMind/", env!("CARGO_PKG_VERSION"))).build()?;
 
     let mut done_before = 0u64;
     for file in spec.files {
         let url = resolve_url(file.url);
-        let name = url.rsplit('/').next().unwrap_or("model.bin").to_string();
-        let part = paths.models_dir().join(format!("{id}--{name}.part"));
+        let name = file_name(&url);
+        let part = part_path(paths, id, &name);
         let mut have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         if have > file.size {
             std::fs::remove_file(&part)?;
@@ -321,7 +452,7 @@ pub async fn download(paths: &Paths, id: &str, mut on_progress: impl FnMut(Downl
             if have > 0 {
                 req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
             }
-            let resp = req.send().await?.error_for_status()?;
+            let resp = req.send().await.and_then(|r| r.error_for_status()).map_err(|e| explain(e, &url))?;
             let resumed = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
             if !resumed {
                 have = 0;
@@ -331,7 +462,7 @@ pub async fn download(paths: &Paths, id: &str, mut on_progress: impl FnMut(Downl
             let mut stream = resp.bytes_stream();
             let mut last_emit = 0u64;
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk.context("download interrupted")?;
+                let chunk = chunk.map_err(|e| explain(e, &url))?;
                 out.write_all(&chunk)?;
                 have += chunk.len() as u64;
                 if have - last_emit > 1 << 20 || have == file.size {
@@ -401,6 +532,9 @@ pub fn import_folder(paths: &Paths, id: &str, src: &Path) -> Result<()> {
         }
         Engine::SherpaOnnx => {
             find_file(&dest, |n| n.ends_with(".onnx"))?;
+        }
+        Engine::LlamaCpp => {
+            find_file(&dest, |n| n.ends_with(".gguf"))?;
         }
     }
     std::fs::write(dest.join(COMPLETE_MARKER), b"imported")?;
@@ -499,6 +633,54 @@ mod tests {
         }
         let s = crate::settings::Settings::default();
         assert!(spec(&s.live_model).is_some() && spec(&s.final_model).is_some());
+    }
+
+    #[test]
+    fn suggests_an_ai_model_that_fits_the_computer() {
+        let gb = |n: u64| n << 30;
+        assert_eq!(recommended_llm(gb(8)), "gemma-4-e2b");
+        assert_eq!(recommended_llm(gb(16) - gb(1)), "gemma-4-e4b", "some memory is reserved for the hardware");
+        assert_eq!(recommended_llm(0), "gemma-4-e2b", "unknown memory: the small one");
+        for id in [recommended_llm(0), recommended_llm(u64::MAX)] {
+            assert_eq!(spec(id).unwrap().kind, ModelKind::Llm);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let llms: Vec<_> = list(&Paths::at(dir.path()).unwrap());
+        let suggested: Vec<_> = llms.iter().filter(|m| m.spec.kind == ModelKind::Llm && m.spec.recommended).collect();
+        assert_eq!(suggested.len(), 1, "exactly one AI model is recommended");
+    }
+
+    #[test]
+    fn writes_with_the_chosen_ai_model_or_the_best_installed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path()).unwrap();
+        let install = |id: &str| {
+            std::fs::create_dir_all(paths.model_dir(id)).unwrap();
+            std::fs::write(paths.model_dir(id).join(COMPLETE_MARKER), b"ok").unwrap();
+        };
+        let used = |preferred| installed_llm(&paths, preferred).map(|m| m.id);
+
+        install("parakeet-tdt-0.6b-v2");
+        assert_eq!(used(None), None, "speech models don't write");
+        install("gemma-4-e2b");
+        assert_eq!(used(None), Some("gemma-4-e2b"));
+        assert_eq!(used(Some("gemma-4-e4b")), Some("gemma-4-e2b"), "the choice isn't installed");
+        install("gemma-4-e4b");
+        assert_eq!(used(None), Some("gemma-4-e4b"));
+        assert_eq!(used(Some("gemma-4-e2b")), Some("gemma-4-e2b"));
+    }
+
+    #[test]
+    fn refuses_a_download_that_does_not_fit_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path()).unwrap();
+        let model = |files| ModelSpec { files, ..spec("gemma-4-e2b").unwrap().clone() };
+        let fits = &[ModelFile { url: "https://example.com/a.gguf", sha256: "", size: 1_000, archive: false }];
+        assert!(ensure_space(&paths, &model(fits)).is_ok());
+        let huge = &[ModelFile { url: "https://example.com/b.gguf", sha256: "", size: 1 << 60, archive: false }];
+        let error = ensure_space(&paths, &model(huge)).unwrap_err().to_string();
+        assert!(error.starts_with("not enough free disk space. Gemma 4 E2B needs 1152921504.6 GB"), "{error}");
     }
 
     #[test]

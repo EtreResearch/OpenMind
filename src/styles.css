@@ -865,6 +865,12 @@ input.switch:disabled {
   text-align: center;
 }
 
+.empty-download {
+  display: grid;
+  gap: 10px;
+  width: min(420px, 100%);
+}
+
 .notice {
   display: flex;
   align-items: center;
@@ -1198,6 +1204,15 @@ input.title-input:not([type="checkbox"]) {
   border: 0;
   border-top: 1px solid var(--line);
   margin: 1.5em 0;
+}
+/* What the AI is doing until its text arrives. */
+.stage {
+  min-height: 1lh;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.summary .stage {
+  margin-bottom: 14px;
 }
 .summary-foot {
   display: flex;
@@ -1589,8 +1604,12 @@ textarea.notes-editor {
 }
 .typing {
   display: inline-flex;
+  align-items: center;
   gap: 4px;
   padding: 6px 0;
+}
+.typing .stage {
+  margin-left: 6px;
 }
 .typing i {
   width: 6px;
@@ -1793,7 +1812,7 @@ code.path {
 .model-row .progress {
   margin-top: 8px;
 }
-.model-row .progress-label {
+.progress-label {
   margin-top: 4px;
   color: var(--ink-2);
   font-size: var(--text-xs);
@@ -1899,6 +1918,7 @@ code.path {
   color: var(--paper);
   box-shadow: var(--shadow-pop);
   font-size: var(--text-md);
+  overflow-wrap: anywhere;
   pointer-events: auto;
   animation: toast-in var(--med) var(--ease-out);
 }

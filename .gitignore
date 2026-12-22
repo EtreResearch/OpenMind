@@ -7,5 +7,7 @@ node_modules/
 src-tauri/gen/schemas
 src-tauri/native/
 src-tauri/tauri.native.conf.json
+src-tauri/llm/
+src-tauri/tauri.llm.conf.json
 .ci-data/
 __pycache__/

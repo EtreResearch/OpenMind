@@ -47,7 +47,7 @@ pub fn load(paths: &Paths, model_id: &str, num_threads: i32) -> Result<Arc<dyn S
         Engine::Whisper => Ok(Arc::new(WhisperEngine::load(model_id, &dir, num_threads)?)),
         #[cfg(not(feature = "whisper"))]
         Engine::Whisper => bail!("this build was compiled without Whisper support"),
-        Engine::SherpaOnnx => bail!("{model_id} is not a speech-to-text model"),
+        Engine::SherpaOnnx | Engine::LlamaCpp => bail!("{model_id} is not a speech-to-text model"),
     }
 }
 

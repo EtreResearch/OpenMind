@@ -1,8 +1,10 @@
-import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { AppContext } from "../App";
-import { api, errorText, type DownloadProgress, type ModelKind, type ModelStatus } from "../api";
-import { bytes, useEvent } from "../util";
+import { api, errorText, type ModelKind, type ModelStatus } from "../api";
+import { downloadModel, useDownloads } from "../downloads";
+import { bytes } from "../util";
+import { builtInModel } from "./AiModel";
+import { DownloadStatus } from "./DownloadStatus";
 import { Icon } from "./Icon";
 
 const KIND_LABEL: Record<ModelKind, string> = {
@@ -10,39 +12,22 @@ const KIND_LABEL: Record<ModelKind, string> = {
   vad: "Voice activity detection",
   segmentation: "Speaker segmentation",
   embedding: "Speaker recognition",
+  llm: "AI models",
 };
 
-// Downloads continue in the backend when the view unmounts; keep the last progress per model.
-const lastProgress = new Map<string, DownloadProgress>();
-
-export default function ModelManager({ ctx, filter }: { ctx: AppContext; filter?: (m: ModelStatus) => boolean }) {
-  const [progress, setProgress] = useState<Map<string, DownloadProgress>>(() => new Map(lastProgress));
-
-  useEvent("model-progress", (p) => {
-    if (p.stage === "done") lastProgress.delete(p.model_id);
-    else lastProgress.set(p.model_id, p);
-    setProgress(new Map(lastProgress));
-    if (p.stage === "done") ctx.reloadModels();
-  });
-  useEvent("model-error", (e) => {
-    if (e.meeting_id) lastProgress.delete(e.meeting_id);
-    setProgress(new Map(lastProgress));
-  });
-
-  const download = async (m: ModelStatus) => {
-    lastProgress.set(m.id, { model_id: m.id, downloaded: 0, total: m.download_size, stage: "downloading" });
-    setProgress(new Map(lastProgress));
-    try {
-      await api.downloadModel(m.id);
-      ctx.toast(`${m.name} is ready.`, "success");
-    } catch (e) {
-      ctx.toast(`Download of ${m.name} failed: ${errorText(e)}`, "error");
-    } finally {
-      lastProgress.delete(m.id);
-      setProgress(new Map(lastProgress));
-      ctx.reloadModels();
-    }
-  };
+export default function ModelManager({
+  ctx,
+  filter,
+  onDownload,
+}: {
+  ctx: AppContext;
+  filter?: (m: ModelStatus) => boolean;
+  /** Called when the user starts a download. */
+  onDownload?: () => void;
+}) {
+  const downloads = useDownloads();
+  const { settings } = ctx;
+  const writes = settings.llm.provider === "built_in" ? builtInModel(ctx.models, settings.llm) : undefined;
 
   const remove = async (m: ModelStatus) => {
     try {
@@ -76,8 +61,9 @@ export default function ModelManager({ ctx, filter }: { ctx: AppContext; filter?
           {list
             .filter((m) => m.kind === kind)
             .map((m) => {
-              const p = progress.get(m.id);
-              const inUse = m.id === ctx.settings.live_model || m.id === ctx.settings.final_model;
+              const p = downloads.get(m.id);
+              const transcribes = m.id === settings.live_model || m.id === settings.final_model;
+              const inUse = transcribes || m.id === writes?.id;
               return (
                 <div key={m.id} className="model-row">
                   <div>
@@ -95,32 +81,27 @@ export default function ModelManager({ ctx, filter }: { ctx: AppContext; filter?
                     </div>
                     <p className="model-desc">{m.description}</p>
                     <p className="model-facts">
-                      {m.languages.includes("multi") ? "About 100 languages" : m.languages.join(", ").toUpperCase()}
+                      {!m.languages.includes("multi")
+                        ? m.languages.join(", ").toUpperCase()
+                        : m.kind === "llm"
+                          ? "Many languages"
+                          : "About 100 languages"}
                       {m.speed_hint && ` · ${m.speed_hint}`}
                       {m.download_size > 0 && ` · ${bytes(m.download_size)}`} · {m.license}
                     </p>
-                    {p && (
-                      <div role="status">
-                        <div className="progress">
-                          <div style={{ width: `${p.total ? Math.round((p.downloaded / p.total) * 100) : 0}%` }} />
-                        </div>
-                        <p className="progress-label">
-                          {p.stage === "downloading"
-                            ? `${bytes(p.downloaded)} of ${bytes(p.total)}`
-                            : p.stage === "verifying"
-                              ? "Checking the download…"
-                              : "Unpacking…"}
-                        </p>
-                      </div>
-                    )}
+                    {p && <DownloadStatus progress={p} />}
                   </div>
                   <div className="model-actions">
                     {m.installed ? (
                       <button
                         className="btn small"
                         onClick={() => remove(m)}
-                        disabled={inUse}
-                        title={inUse ? "Choose another model in Transcription first" : `Delete ${m.name} from this computer`}
+                        disabled={transcribes}
+                        title={
+                          transcribes
+                            ? "Choose another model in Transcription first"
+                            : `Delete ${m.name} from this computer`
+                        }
                       >
                         Remove
                       </button>
@@ -129,7 +110,14 @@ export default function ModelManager({ ctx, filter }: { ctx: AppContext; filter?
                         <Icon name="folder" /> Import…
                       </button>
                     ) : (
-                      <button className="btn small primary" onClick={() => download(m)} disabled={!!p}>
+                      <button
+                        className="btn small primary"
+                        onClick={() => {
+                          onDownload?.();
+                          downloadModel(ctx, m);
+                        }}
+                        disabled={!!p}
+                      >
                         <Icon name="download" /> {p ? "Downloading…" : "Download"}
                       </button>
                     )}

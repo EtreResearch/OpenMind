@@ -63,6 +63,17 @@ jobs:
       - name: Core tests
         run: cargo test -p openmind-core
 
+      # Runs the engine of the built-in AI (llama.cpp) with a 1 MB model: starting, sharing and
+      # stopping it, what happens after a crash, and that a summary arrives. Not how good it is.
+      - name: AI engine tests
+        shell: bash
+        env:
+          OPENMIND_TEST_MODEL: ${{ github.workspace }}/stories260K.gguf
+        run: |
+          node scripts/stage-llama-server.mjs
+          curl -fsSL --retry 5 -o "$OPENMIND_TEST_MODEL" https://huggingface.co/ggml-org/models-moved/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories260K.gguf
+          cargo test -p openmind-core real_engine -- --ignored
+
       - name: Build desktop app (debug)
         run: cargo build -p openmind
 

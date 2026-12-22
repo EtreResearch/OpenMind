@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
-    "stage-native": "node scripts/stage-native-libs.mjs"
+    "stage-native": "node scripts/stage-native-libs.mjs",
+    "stage-llm": "node scripts/stage-llama-server.mjs"
   },
   "dependencies": {
     "@fontsource-variable/ibm-plex-sans": "^5.3.1",

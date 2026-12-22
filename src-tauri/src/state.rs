@@ -1,13 +1,17 @@
 use anyhow::{bail, Result};
 use openmind_core::audio::Recorder;
 use openmind_core::detect::CalendarEvent;
+use openmind_core::llm::{LlmClient, Stage, Update};
+use openmind_core::llm_server::LlmServer;
 use openmind_core::paths::Paths;
 use openmind_core::settings::Settings;
 use openmind_core::storage::Db;
 use openmind_core::stt::{self, SpeechEngine};
 use openmind_core::Segment;
 use parking_lot::{Mutex, MutexGuard, RwLock};
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -28,6 +32,10 @@ pub struct AppState {
     pub db: Db,
     pub settings: RwLock<Settings>,
     engines: Mutex<HashMap<String, Arc<dyn SpeechEngine>>>,
+    /// Runs the downloaded AI models.
+    pub ai: Arc<LlmServer>,
+    /// Summaries being written, by meeting.
+    drafts: Mutex<HashMap<String, Draft>>,
     pub recording: Mutex<Option<ActiveRecording>>,
     /// Held for the whole of `recording::start` (model load, device open) and while
     /// `recording::stop` shuts devices down, so starts and stops from the UI, tray or calendar
@@ -109,19 +117,63 @@ pub fn begin_queued(app: &AppHandle, work: Work, _queued: &MutexGuard<'_, HashSe
     Ok(Working { app: app.clone(), work })
 }
 
+/// A summary being written: what a meeting shows when it is opened meanwhile.
+#[derive(Clone, Default, Serialize)]
+pub struct Draft {
+    stage: Option<Stage>,
+    text: String,
+}
+
+/// Keeps the draft of a meeting's summary until this is dropped.
+pub struct Drafting {
+    app: AppHandle,
+    meeting_id: String,
+}
+
+impl Drafting {
+    /// Refused if this meeting's summary is already being written.
+    pub fn begin(app: &AppHandle, meeting_id: &str) -> Result<Self> {
+        let state = app.state::<AppState>();
+        let mut drafts = state.drafts.lock();
+        if drafts.contains_key(meeting_id) {
+            bail!("OpenMind is already writing this summary.");
+        }
+        drafts.insert(meeting_id.into(), Draft::default());
+        Ok(Self { app: app.clone(), meeting_id: meeting_id.into() })
+    }
+
+    pub fn update(&self, update: &Update) {
+        if let Some(draft) = self.app.state::<AppState>().drafts.lock().get_mut(&self.meeting_id) {
+            match update {
+                Update::Stage(stage) => draft.stage = Some(*stage),
+                Update::Token(t) => draft.text.push_str(t),
+            }
+        }
+    }
+}
+
+impl Drop for Drafting {
+    fn drop(&mut self) {
+        self.app.state::<AppState>().drafts.lock().remove(&self.meeting_id);
+    }
+}
+
 /// Why a recording, import, transcription, summary or answer can't begin during an update.
 pub const UPDATING: &str =
     "OpenMind is installing an update and will restart in a moment. Try again once it has reopened.";
 
 impl AppState {
-    pub fn new(paths: Paths) -> Result<Self> {
+    /// `ai_dir`: where the installer put llama.cpp.
+    pub fn new(paths: Paths, ai_dir: PathBuf) -> Result<Self> {
         let db = Db::open(&paths.db_path())?;
-        let settings = Settings::load(&paths.settings_path());
+        let settings = Settings::load_and_upgrade(&paths.settings_path(), db.has_summaries()?);
         Ok(Self {
             paths,
             db,
             settings: RwLock::new(settings),
             engines: Mutex::new(HashMap::new()),
+            ai: LlmServer::new(ai_dir),
+            drafts: Mutex::new(HashMap::new()),
             recording: Mutex::new(None),
             starting: Mutex::new(()),
             stopping: Mutex::new(None),
@@ -157,6 +209,11 @@ impl AppState {
         Ok(engine)
     }
 
+    /// The AI chosen in Settings.
+    pub fn llm(&self) -> Result<LlmClient> {
+        LlmClient::from_settings(&self.settings(), &self.paths, &self.ai)
+    }
+
     pub fn drop_engine(&self, model_id: &str) {
         self.engines.lock().remove(model_id);
     }
@@ -173,6 +230,11 @@ impl AppState {
     /// Work in progress that an update must wait for, if any (see [`begin`]).
     pub fn working(&self) -> Option<Work> {
         self.working.lock().first().copied()
+    }
+
+    /// The summary being written for this meeting, if any.
+    pub fn draft(&self, meeting_id: &str) -> Option<Draft> {
+        self.drafts.lock().get(meeting_id).cloned()
     }
 
     /// Whether this meeting's transcript is about to be replaced (recording, stopping, or a final

@@ -3,6 +3,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
 import type { AppContext } from "../App";
 import { api, errorText, type AppInfo, type AudioUsage, type Settings } from "../api";
+import { builtInModel } from "../components/AiModel";
 import { Icon } from "../components/Icon";
 import ModelManager from "../components/ModelManager";
 import { bytes, cx } from "../util";
@@ -98,7 +99,7 @@ export default function SettingsView({ ctx, section }: { ctx: AppContext; sectio
                 Models run entirely on this computer. Parakeet is the most accurate choice for English; Whisper covers 99
                 languages. Choose which ones transcribe in Transcription.
               </p>
-              <ModelManager ctx={ctx} />
+              <ModelManager ctx={ctx} filter={(m) => m.kind !== "llm"} />
             </div>
           )}
           {active === "audio" && <Audio ctx={ctx} draft={draft} set={set} />}
@@ -150,6 +151,19 @@ function Toggle({
       <span>
         <span className="field-label">{label}</span>
         {hint && <span className="field-hint">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
+/** One of several options with the same `name`. */
+function Choice(props: { name: string; label: string; hint: string; checked: boolean; onChange: () => void }) {
+  return (
+    <label className="switch-field">
+      <input type="radio" name={props.name} checked={props.checked} onChange={props.onChange} />
+      <span>
+        <span className="field-label">{props.label}</span>
+        <span className="field-hint">{props.hint}</span>
       </span>
     </label>
   );
@@ -352,6 +366,10 @@ function Ai({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
   const llm = draft.llm;
   const [models, setModels] = useState<string[] | null>(null);
   const [testing, setTesting] = useState(false);
+  const [info, setInfo] = useState<AppInfo | null>(null);
+  useEffect(() => {
+    api.appInfo().then(setInfo);
+  }, []);
   const setLlm = (p: Partial<Settings["llm"]>) => set({ llm: { ...llm, ...p } });
 
   const test = async () => {
@@ -368,13 +386,21 @@ function Ai({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
     }
   };
 
+  const installed = ctx.models.filter((m) => m.kind === "llm" && m.installed);
+  // Downloading a model here means wanting to use it, so that doesn't wait for "Save changes".
+  const useBuiltIn = () => {
+    if (ctx.settings.llm.provider === "built_in") return;
+    const saved = ctx.settings;
+    ctx
+      .saveSettings({ ...saved, llm: { ...saved.llm, provider: "built_in" } })
+      .catch((e) => ctx.toast(errorText(e), "error"));
+  };
+
   return (
     <div className="form">
       <p className="intro">
-        Summaries, action items, meeting names and chat come from a language model on an OpenAI-compatible server. To
-        keep everything on this computer, install <strong>Ollama</strong> and run <code>ollama pull llama3.2:3b</code>{" "}
-        (or <code>qwen3:8b</code> for better summaries with 16 GB of memory). LM Studio (
-        <code>http://localhost:1234/v1</code>) and the llama.cpp server work too.
+        An AI model writes the key points, decisions and action items of your meetings, names them, and answers
+        questions in Ask.
       </p>
       <Toggle
         label="Summaries and chat"
@@ -382,51 +408,111 @@ function Ai({ ctx, draft, set }: SectionProps & { ctx: AppContext }) {
         checked={llm.enabled}
         onChange={(v) => setLlm({ enabled: v })}
       />
-      <Field label="Server URL">
-        <div className="inline">
-          <input value={llm.base_url} onChange={(e) => setLlm({ base_url: e.target.value })} />
-          <button className="btn" onClick={test} disabled={testing}>
-            {testing ? "Testing…" : "Test connection"}
-          </button>
-        </div>
-      </Field>
-      <Field label="Model">
-        {models && models.length > 0 ? (
-          <select value={llm.model} onChange={(e) => setLlm({ model: e.target.value })}>
-            {!models.includes(llm.model) && <option value={llm.model}>{llm.model}</option>}
-            {models.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input value={llm.model} onChange={(e) => setLlm({ model: e.target.value })} />
-        )}
-      </Field>
-      <Field label="API key" hint="Only for hosted providers. Stored in the local settings file. Transcripts are sent to that provider.">
-        <input
-          type="password"
-          value={llm.api_key ?? ""}
-          onChange={(e) => setLlm({ api_key: e.target.value || null })}
-          autoComplete="off"
-        />
-      </Field>
-      <Field label="Context size (characters)" hint="Longer meetings are summarised in parts of this size. Raise it for models with large context windows.">
-        <input
-          type="number"
-          min={4000}
-          step={1000}
-          value={llm.context_chars}
-          onChange={(e) => setLlm({ context_chars: Math.max(4000, Number(e.target.value) || 24000) })}
-        />
-      </Field>
       <Toggle
         label="Summarise each meeting when it ends"
         hint="Meetings you haven’t renamed also get a descriptive name from their summary."
         checked={llm.auto_summarize}
         onChange={(v) => setLlm({ auto_summarize: v })}
       />
+
+      <h2>AI model</h2>
+      <Choice
+        name="provider"
+        label="Built into OpenMind"
+        hint="Runs entirely on this computer. Download a model once, like the speech models."
+        checked={llm.provider === "built_in"}
+        onChange={() => setLlm({ provider: "built_in" })}
+      />
+      <Choice
+        name="provider"
+        label="Ollama, LM Studio or another server"
+        hint="For models you already run yourself, or a hosted service with an API key."
+        checked={llm.provider === "server"}
+        onChange={() => setLlm({ provider: "server" })}
+      />
+
+      {llm.provider === "built_in" && (
+        <>
+          {installed.length > 1 && (
+            <Field label="Write with">
+              <select
+                value={builtInModel(ctx.models, llm)?.id}
+                onChange={(e) => setLlm({ built_in_model: e.target.value })}
+              >
+                {installed.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <ModelManager ctx={ctx} filter={(m) => m.kind === "llm"} onDownload={useBuiltIn} />
+          {info?.platform === "windows" && (
+            <Toggle
+              label="Use the graphics card"
+              hint="Usually much faster. Turn it off if summaries fail or come out garbled."
+              checked={llm.use_gpu}
+              onChange={(v) => setLlm({ use_gpu: v })}
+            />
+          )}
+        </>
+      )}
+
+      {llm.provider === "server" && (
+        <>
+          <p className="intro">
+            Any OpenAI-compatible server works. To keep everything on this computer, install <strong>Ollama</strong> and
+            run <code>ollama pull llama3.2:3b</code> (or <code>qwen3:8b</code> for better summaries with 16 GB of
+            memory). LM Studio is at <code>http://localhost:1234/v1</code>.
+          </p>
+          <Field label="Server URL">
+            <div className="inline">
+              <input value={llm.base_url} onChange={(e) => setLlm({ base_url: e.target.value })} />
+              <button className="btn" onClick={test} disabled={testing}>
+                {testing ? "Testing…" : "Test connection"}
+              </button>
+            </div>
+          </Field>
+          <Field label="Model">
+            {models && models.length > 0 ? (
+              <select value={llm.model} onChange={(e) => setLlm({ model: e.target.value })}>
+                {!models.includes(llm.model) && <option value={llm.model}>{llm.model}</option>}
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input value={llm.model} onChange={(e) => setLlm({ model: e.target.value })} />
+            )}
+          </Field>
+          <Field
+            label="API key"
+            hint="Only for hosted providers. Stored in the local settings file. Transcripts are sent to that provider."
+          >
+            <input
+              type="password"
+              value={llm.api_key ?? ""}
+              onChange={(e) => setLlm({ api_key: e.target.value || null })}
+              autoComplete="off"
+            />
+          </Field>
+          <Field
+            label="Context size (characters)"
+            hint="Longer meetings are summarised in parts of this size. Raise it for models with large context windows."
+          >
+            <input
+              type="number"
+              min={4000}
+              step={1000}
+              value={llm.context_chars}
+              onChange={(e) => setLlm({ context_chars: Math.max(4000, Number(e.target.value) || 24000) })}
+            />
+          </Field>
+        </>
+      )}
     </div>
   );
 }
@@ -594,8 +680,9 @@ function About() {
       <p className="muted small">
         OpenMind {info.version} · {platformName(info.platform)} · sherpa-onnx {info.sherpa_onnx}
         <br />
-        MIT licensed. Speech models keep their own licences (NVIDIA Parakeet: CC-BY-4.0 / NVIDIA Open Model License;
-        Whisper: MIT; pyannote: MIT; WeSpeaker: Apache-2.0). IBM Plex typeface: SIL Open Font License.
+        MIT licensed. Models keep their own licences (NVIDIA Parakeet: CC-BY-4.0 / NVIDIA Open Model License; Whisper:
+        MIT; pyannote: MIT; WeSpeaker: Apache-2.0; Gemma: Apache-2.0). AI models run with llama.cpp (MIT). IBM Plex
+        typeface: SIL Open Font License.
       </p>
       <p className="muted small">
         Recording laws differ between countries and states. Tell participants when you record a meeting.

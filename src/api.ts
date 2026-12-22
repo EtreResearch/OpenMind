@@ -43,10 +43,25 @@ export interface Summary {
   created_at: string;
 }
 
+/** What the AI does before the text of a summary or an answer arrives. */
+export type AiStage =
+  | { stage: "loading" }
+  /** Parts count from 1. `progress` is the share read (0–1); servers such as Ollama don't report it. */
+  | { stage: "reading"; part: number; parts: number; progress: number | null }
+  | { stage: "noting"; part: number; parts: number }
+  | { stage: "combining" };
+
+/** A summary being written. */
+export interface SummaryDraft {
+  stage: AiStage | null;
+  text: string;
+}
+
 export interface MeetingDetail {
   meeting: Meeting;
   segments: Segment[];
   summary: Summary | null;
+  draft: SummaryDraft | null;
   processing: boolean;
 }
 
@@ -68,13 +83,13 @@ export interface ChatMessage {
   created_at: string;
 }
 
-export type ModelKind = "asr" | "vad" | "segmentation" | "embedding";
+export type ModelKind = "asr" | "vad" | "segmentation" | "embedding" | "llm";
 
 export interface ModelStatus {
   id: string;
   name: string;
   kind: ModelKind;
-  engine: "sherpa_transducer" | "whisper" | "sherpa_onnx";
+  engine: "sherpa_transducer" | "whisper" | "sherpa_onnx" | "llama_cpp";
   description: string;
   languages: string[];
   license: string;
@@ -94,6 +109,12 @@ export interface DownloadProgress {
 
 export interface LlmSettings {
   enabled: boolean;
+  /** An AI model that OpenMind downloads and runs itself, or a server such as Ollama. */
+  provider: "built_in" | "server";
+  /** Built-in: id of the AI model to use; null takes the best installed one. */
+  built_in_model: string | null;
+  /** Built-in: use the graphics card if there is one. */
+  use_gpu: boolean;
   base_url: string;
   model: string;
   api_key: string | null;
@@ -279,10 +300,10 @@ export interface Events {
   "recording-state": boolean;
   "summary-start": string;
   "summary-token": TokenEvent;
-  "summary-stage": { meeting_id: string; part: number; parts: number };
+  "summary-stage": { meeting_id: string } & AiStage;
   "summary-error": ErrorEvent;
-  "summary-done": string;
   "chat-token": TokenEvent;
+  "chat-stage": { meeting_id: string | null } & AiStage;
   /** End of a chat answer; `message` is the error text, empty on success. */
   "chat-done": ErrorEvent;
   "model-progress": DownloadProgress;

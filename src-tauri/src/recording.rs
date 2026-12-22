@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use openmind_core::audio::{wav, Recorder, RecorderConfig};
 use openmind_core::autostop::{self, Reason, Verdict};
 use openmind_core::detect;
-use openmind_core::llm::{self, LlmClient};
+use openmind_core::llm::{self, Update};
 use openmind_core::pipeline::final_pass::{self, FinalPassConfig, Stage};
 use openmind_core::pipeline::live::{self, LiveEvent};
 use openmind_core::storage::Meeting;
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::state::{ActiveRecording, AppState, Work, Working};
+use crate::state::{ActiveRecording, AppState, Drafting, Work, Working};
 
 #[derive(Clone, Serialize)]
 struct LivePayload {
@@ -46,6 +46,13 @@ pub struct ProcessingPayload {
 pub struct TokenPayload {
     pub meeting_id: Option<String>,
     pub token: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct StagePayload {
+    pub meeting_id: Option<String>,
+    #[serde(flatten)]
+    pub stage: llm::Stage,
 }
 
 #[derive(Clone, Serialize)]
@@ -86,6 +93,8 @@ pub fn start(app: &AppHandle, title: Option<String>, event_end: Option<DateTime<
             bail!("The voice-activity model is missing. Open Settings → Models to download it.");
         }
     }
+    // The recording needs the memory more than an AI model that has nothing to do.
+    state.ai.stop_if_unused();
     let engine = state.engine(&settings.live_model)?;
 
     let id = uuid::Uuid::new_v4().to_string();
@@ -439,8 +448,8 @@ fn spawn_final_pass(app: &AppHandle, meeting_id: String) {
                 run_final_pass(&app, &meeting_id)
             };
             let auto_summary = result.is_ok() && {
-                let s = state.settings();
-                s.llm.enabled && s.llm.auto_summarize
+                let s = state.settings().llm;
+                s.enabled && s.auto_summarize && llm::has_model(&s, &state.paths)
             };
             // Leave the queue and register the summary that follows in one step, so an update never
             // finds this meeting idle in between.
@@ -552,32 +561,25 @@ pub async fn summarize(app: &AppHandle, meeting_id: &str) -> Result<String> {
 /// Write the summary, registered as work in progress until it and its title are saved.
 async fn write_summary(app: &AppHandle, meeting_id: &str, _working: Working) -> Result<String> {
     let state = app.state::<AppState>();
-    let s = state.settings();
     let meeting = state.db.meeting(meeting_id)?;
     let segments: Vec<Segment> = state.db.segments(meeting_id)?.into_iter().map(|s| s.segment).collect();
-    let client = LlmClient::new(s.llm.clone())?;
+    let client = state.llm()?;
+    let drafting = Drafting::begin(app, meeting_id)?;
     let _ = app.emit("summary-start", meeting_id);
-    let mid = meeting_id.to_string();
-    let app_t = app.clone();
-    let app_s = app.clone();
-    let mid_s = mid.clone();
-    let md = llm::summarize(
-        &client,
-        &meeting.title,
-        &meeting.notes,
-        &segments,
-        move |t| {
-            let _ = app_t.emit("summary-token", TokenPayload { meeting_id: Some(mid.clone()), token: t.to_string() });
-        },
-        move |i, n| {
-            let _ = app_s.emit("summary-stage", serde_json::json!({ "meeting_id": mid_s, "part": i, "parts": n }));
-        },
-    )
-    .await?;
-    state.db.save_summary(meeting_id, &md, &s.llm.model)?;
-    // Ends the streaming draft in the UI for both manual and automatic summaries.
-    let _ = app.emit("summary-done", meeting_id);
-    let _ = app.emit("meeting-updated", meeting_id.to_string());
+    let md = llm::summarize(&client, &meeting.title, &meeting.notes, &segments, |update| {
+        drafting.update(&update);
+        let meeting_id = Some(meeting_id.to_string());
+        let _ = match update {
+            Update::Stage(stage) => app.emit("summary-stage", StagePayload { meeting_id, stage }),
+            Update::Token(t) => app.emit("summary-token", TokenPayload { meeting_id, token: t.into() }),
+        };
+    })
+    .await
+    .and_then(|md| state.db.save_summary(meeting_id, &md, client.model_name()).map(|_| md));
+    // Replaces the draft in the UI, also when it failed.
+    drop(drafting);
+    let _ = app.emit("meeting-updated", meeting_id);
+    let md = md?;
     // A meeting still called "Meeting Dec 17, 2:49 PM" gets a descriptive name from its summary.
     if state.db.meeting(meeting_id).is_ok_and(|m| m.title_auto) {
         match llm::suggest_title(&client, &md).await {

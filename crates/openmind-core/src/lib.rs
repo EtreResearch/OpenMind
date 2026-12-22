@@ -11,7 +11,8 @@
 //! * [`models`]    – model catalog, download, checksum verification and extraction
 //! * [`storage`]   – SQLite database with full-text search
 //! * [`export`]    – Markdown / TXT / SRT / VTT / DOCX / JSON export
-//! * [`llm`]       – summaries, action items and chat over any OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp…)
+//! * [`llm`]       – summaries, action items and chat, by the built-in AI or any OpenAI-compatible endpoint
+//! * [`llm_server`] – the built-in AI: runs a downloaded model with the bundled llama.cpp server
 //! * [`detect`]    – meeting detection from running apps and calendar (ICS) feeds
 //! * [`autostop`]  – deciding when the meeting being recorded has ended
 
@@ -21,6 +22,7 @@ pub mod detect;
 pub mod diarize;
 pub mod export;
 pub mod llm;
+pub mod llm_server;
 pub mod models;
 pub mod paths;
 pub mod pipeline;

@@ -65,17 +65,42 @@ impl Default for Settings {
     }
 }
 
+/// Where the AI runs that writes summaries, meeting names and answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmProvider {
+    /// In OpenMind, with an AI model downloaded in Settings (see [`crate::llm_server`]).
+    BuiltIn,
+    /// On the server at `base_url`.
+    Server,
+}
+
+impl LlmProvider {
+    /// Settings saved by OpenMind 0.1.1 and older name a server: there was nothing else.
+    fn before_built_in() -> Self {
+        Self::Server
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LlmSettings {
     pub enabled: bool,
-    /// Any OpenAI-compatible `/v1` endpoint. Ollama: `http://localhost:11434/v1`,
+    #[serde(default = "LlmProvider::before_built_in")]
+    pub provider: LlmProvider,
+    /// Built-in: which AI model to write with (catalog id). Without a choice, or when that model
+    /// isn't installed, the best installed one (see [`crate::models::installed_llm`]).
+    pub built_in_model: Option<String>,
+    /// Built-in: use the graphics card if there is one.
+    pub use_gpu: bool,
+    /// Server: any OpenAI-compatible `/v1` endpoint. Ollama: `http://localhost:11434/v1`,
     /// LM Studio: `http://localhost:1234/v1`, llama.cpp server: `http://localhost:8080/v1`.
     pub base_url: String,
+    /// Server: name of the model.
     pub model: String,
     /// Only needed for hosted providers. Stored locally in settings.json.
     pub api_key: Option<String>,
-    /// Characters of transcript sent per request; longer meetings are summarised in chunks.
+    /// Server: characters of transcript sent per request; longer meetings are summarised in parts.
     pub context_chars: usize,
     /// Summarise automatically when the final pass completes.
     pub auto_summarize: bool,
@@ -85,6 +110,9 @@ impl Default for LlmSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            provider: LlmProvider::BuiltIn,
+            built_in_model: None,
+            use_gpu: true,
             base_url: "http://localhost:11434/v1".into(),
             model: "llama3.2:3b".into(),
             api_key: None,
@@ -136,6 +164,28 @@ impl Settings {
         }
     }
 
+    /// Load the settings, and move those of OpenMind 0.1.1 and older to the built-in AI unless
+    /// their server was put to use: it was changed from the default, or it has written a summary
+    /// (`has_summaries`).
+    pub fn load_and_upgrade(path: &Path, has_summaries: bool) -> Self {
+        let mut s = Self::load(path);
+        let older = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|file| file.pointer("/llm/provider").is_none());
+        if older {
+            let default = LlmSettings::default();
+            let untouched =
+                s.llm.base_url == default.base_url && s.llm.model == default.model && s.llm.api_key.is_none();
+            s.llm.provider = if untouched && !has_summaries { LlmProvider::BuiltIn } else { LlmProvider::Server };
+            // Decided once: the first summary of the built-in AI must not bring the server back.
+            if let Err(e) = s.save(path) {
+                log::warn!("could not save the settings: {e:#}");
+            }
+        }
+        s
+    }
+
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
@@ -173,5 +223,39 @@ mod tests {
         assert_eq!(s.llm.model, "qwen3");
         assert_eq!(s.llm.base_url, LlmSettings::default().base_url);
         assert!(s.diarization);
+    }
+
+    #[test]
+    fn older_settings_keep_a_server_that_was_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        // The `llm` settings as OpenMind 0.1.1 writes them.
+        let older = |base_url: &str, model: &str| {
+            let llm = serde_json::json!({
+                "enabled": true, "base_url": base_url, "model": model, "api_key": null,
+                "context_chars": 24000, "auto_summarize": true,
+            });
+            std::fs::write(&p, serde_json::json!({ "llm": llm, "onboarded": true }).to_string()).unwrap();
+        };
+        let (url, model) = ("http://localhost:11434/v1", "llama3.2:3b");
+
+        assert_eq!(Settings::load_and_upgrade(&p, false).llm.provider, LlmProvider::BuiltIn, "no settings yet");
+
+        older(url, model);
+        let s = Settings::load_and_upgrade(&p, false);
+        assert_eq!(s.llm.provider, LlmProvider::BuiltIn, "the server was never used");
+        assert!(s.onboarded);
+        // The decision stays once the built-in AI has written its first summary.
+        assert_eq!(Settings::load_and_upgrade(&p, true).llm.provider, LlmProvider::BuiltIn);
+
+        older(url, model);
+        assert_eq!(Settings::load_and_upgrade(&p, true).llm.provider, LlmProvider::Server, "it wrote summaries");
+        // … even after the meetings with those summaries are deleted.
+        assert_eq!(Settings::load_and_upgrade(&p, false).llm.provider, LlmProvider::Server);
+
+        older("http://localhost:1234/v1", model);
+        assert_eq!(Settings::load_and_upgrade(&p, false).llm.provider, LlmProvider::Server, "LM Studio");
+        older(url, "qwen3:8b");
+        assert_eq!(Settings::load_and_upgrade(&p, false).llm.provider, LlmProvider::Server, "another model");
     }
 }

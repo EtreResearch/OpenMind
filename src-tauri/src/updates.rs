@@ -142,6 +142,8 @@ pub async fn install(app: &AppHandle) -> Result<()> {
     if let Some(why) = busy_reason(&app.state::<AppState>()) {
         bail!(why);
     }
+    // Windows can't replace the AI engine's files while it runs.
+    app.state::<AppState>().ai.stop();
     update.install(&bytes)?;
     log::info!("update {} installed; restarting", update.version);
     app.restart();

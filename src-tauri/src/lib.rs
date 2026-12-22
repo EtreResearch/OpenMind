@@ -25,7 +25,7 @@ pub fn run() {
             // Let the webview play meeting audio wherever the data lives.
             let _ = app.asset_protocol_scope().allow_directory(paths.meetings_dir(), true);
             log::info!("data directory: {}", paths.root.display());
-            app.manage(state::AppState::new(paths)?);
+            app.manage(state::AppState::new(paths, app.path().resource_dir()?.join("llm"))?);
 
             tray::create(app.handle())?;
             recording::recover(app.handle());
@@ -89,6 +89,8 @@ pub fn run() {
             if let tauri::RunEvent::Reopen { .. } = event {
                 tray::show_main(app);
             }
-            let _ = (app, event);
+            if let tauri::RunEvent::Exit = event {
+                app.state::<state::AppState>().ai.stop();
+            }
         });
 }

@@ -1,0 +1,28 @@
+# Temporary: does macOS let a freshly downloaded OpenMind start its AI engine? Apple documents neither
+# yes nor no. Removed again before the pull request.
+name: Mac check (temporary)
+
+on:
+  push:
+    branches: [sandesh/nifty-planck-7g3c9e]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/mac-check/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-check-${{ matrix.os }}
+          path: result
+          retention-days: 1

@@ -89,7 +89,8 @@ const sources = fs
   .readdirSync(from)
   .filter((name) => NEEDED[os].test(name))
   .map((name) => path.join(from, name));
-if (os === "windows") sources.push(...microsoftRuntime());
+// The Windows archive lacks llama.cpp's own licence, which every copy has to include.
+if (os === "windows") sources.push(path.join(root, "scripts", "llama.cpp", "LICENSE"), ...microsoftRuntime());
 // Copies what a link points to, under the name of the link.
 for (const file of sources) fs.copyFileSync(file, path.join(outDir, path.basename(file)));
 fs.rmSync(unpacked, { recursive: true, force: true });
@@ -110,6 +111,7 @@ function microsoftRuntime() {
 }
 
 const files = fs.readdirSync(outDir).sort();
+if (!files.includes("LICENSE")) throw new Error(`the llama.cpp build for ${target} comes without its licence`);
 if (os === "darwin" && process.platform === "darwin") {
   // The Intel build comes without any signature.
   const code = files.filter((f) => f !== "LICENSE").map((f) => path.join(outDir, f));

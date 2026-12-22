@@ -130,6 +130,11 @@ SHA-256, and puts the files the server needs into `src-tauri/llm/`; the installe
 folder. **Before moving to a newer build:** llama.cpp stopped publishing builds for Intel Macs after
 b13171, so those would have to stay behind or be built here.
 
+**Not settled:** whether macOS warns about the engine as well after the user has allowed a freshly
+downloaded OpenMind. On GitHub's Macs it doesn't, but they run without System Integrity Protection,
+which turns off Gatekeeper's check of helper programs. If macOS does stop the engine, `llm_server.rs`
+notices and tells the user where to allow it.
+
 ## Releases
 
 `.github/workflows/release.yml` builds `.dmg` installers for macOS arm64 and x64 and `.exe`/`.msi`

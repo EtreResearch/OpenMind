@@ -68,6 +68,8 @@ against a pinned SHA-256.
 
 **macOS:** builds are ad-hoc signed, not notarised. The first time, right-click OpenMind in
 Applications → **Open**, or run `xattr -dr com.apple.quarantine /Applications/OpenMind.app`.
+If macOS then also warns about `llama-server`, the AI engine inside OpenMind, click **Open Anyway** in
+**System Settings → Privacy & Security**.
 macOS asks for **Microphone** and **System Audio Recording** permission when you first record.
 Updates install without these steps, but because the builds are not signed with an Apple
 Developer ID, macOS may ask for those permissions again after an update.

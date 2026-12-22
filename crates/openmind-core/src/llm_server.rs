@@ -143,6 +143,8 @@ pub enum Ended {
 /// Why an engine did not get ready.
 enum Failure {
     Stopped,
+    /// macOS did not let it run. Another try would only show the user the same warning again.
+    Blocked,
     Failed(anyhow::Error),
 }
 
@@ -193,6 +195,10 @@ impl LlmServer {
             match self.start(launch, gpu).await {
                 Ok(session) => return Ok(session),
                 Err(Failure::Stopped) => bail!(STOPPED),
+                Err(Failure::Blocked) => bail!(
+                    "macOS did not let the AI engine start. If System Settings → Privacy & Security mentions \
+                     “llama-server”, click Open Anyway there, then try again."
+                ),
                 Err(Failure::Failed(e)) if gpu => {
                     log::warn!("AI engine: {e:#}; trying without the graphics card");
                     self.gpu_failed.store(true, Ordering::Relaxed);
@@ -273,6 +279,9 @@ impl LlmServer {
             return Ok(session);
         }
         let status = self.process.lock().take().and_then(|mut p| p.end());
+        if port.is_ok() && log.lock().blocked(status) {
+            return Err(Failure::Blocked);
+        }
         let why = match port {
             Err(_) => "it took too long to load the model".to_string(),
             Ok(_) => log.lock().why(status),
@@ -412,6 +421,19 @@ impl Log {
             (None, None) => "no reason given".into(),
         }
     }
+
+    /// Whether macOS ended the engine before it could log anything. That happens to programs and
+    /// libraries from the internet that Apple doesn't know, until the user allows them.
+    #[cfg(target_os = "macos")]
+    fn blocked(&self, status: Option<ExitStatus>) -> bool {
+        use std::os::unix::process::ExitStatusExt;
+        status.is_some_and(|s| s.signal().is_some()) && self.lines.iter().all(|l| l.starts_with("dyld"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn blocked(&self, _: Option<ExitStatus>) -> bool {
+        false
+    }
 }
 
 /// Follow the engine's log until it ends, and report the port it listens on.
@@ -513,6 +535,21 @@ mod tests {
             log.lines.push_back(line.into());
         }
         assert_eq!(log.why(None), "failed to load model, 'a.gguf'");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn says_what_to_do_when_macos_blocks_the_engine() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(EXE);
+        std::fs::write(&exe, "#!/bin/sh\necho start >> \"$0.log\"\nkill -9 $$\n").unwrap();
+        std::fs::set_permissions(&exe, PermissionsExt::from_mode(0o755)).unwrap();
+        let server = LlmServer::at(dir.path().into(), IDLE);
+        let error = server.open(&Launch { model: exe, threads: 0, use_gpu: true }).await.err().unwrap().to_string();
+        assert!(error.contains("Privacy & Security"), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("llama-server.log")).unwrap(), "start\n", "only once");
+        assert!(!server.gpu_failed.load(Ordering::Relaxed), "not the graphics card's fault");
     }
 
     // The tests below run the real engine with a small model:

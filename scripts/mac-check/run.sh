@@ -60,7 +60,7 @@ try() {
   local app=/Applications/$1.app log=/tmp/gk/$1.txt i
   echo "### $1"
   echo "app $(flags "$app") / program $(flags "$app/Contents/MacOS/Toy") / engine $(flags "$app/Contents/Resources/llm/llama-server")"
-  open "$app"
+  open "$app" 2>&1 &  # waits for as long as macOS shows a warning
   for i in $(seq 1 "$2"); do
     sleep 1
     grep -q "RESULT done" "$log" 2>/dev/null && break
@@ -69,7 +69,7 @@ try() {
   screencapture -x "$out/$1-end.png"
   grep RESULT "$log" 2>/dev/null || echo "RESULT app: did not start"
   cp "$log" "$out/$1.txt" 2>/dev/null
-  killall CoreServicesUIAgent Toy 2>/dev/null
+  killall CoreServicesUIAgent Toy 2>/dev/null; sleep 2
 }
 
 # 1. Downloaded and not approved: macOS has to stop the app, or the check isn't on and nothing here counts.

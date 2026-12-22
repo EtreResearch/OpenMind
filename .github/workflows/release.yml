@@ -19,6 +19,7 @@ on:
     paths:
       - "src-tauri/**"
       - "scripts/stage-native-libs.mjs"
+      - "scripts/stage-llama-server.mjs"
       - "scripts/release.mjs"
       - "crates/openmind-core/Cargo.toml"
       - "Cargo.lock"
@@ -125,6 +126,10 @@ jobs:
           cargo build --release -p sherpa-onnx-sys --target ${{ matrix.target }}
           node scripts/stage-native-libs.mjs --target ${{ matrix.target }}
 
+      # The built-in AI runs llama.cpp as a helper process. The installers ship it in an "llm" folder.
+      - name: Stage the AI engine
+        run: node scripts/stage-llama-server.mjs --target ${{ matrix.target }}
+
       # Update packages are signed with the release key. Pull requests from forks don't get the
       # secret, so they build the installers alone.
       - name: Build app
@@ -140,7 +145,7 @@ jobs:
             updater='{"bundle":{"createUpdaterArtifacts":false}}'
           fi
           npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} \
-            --config src-tauri/tauri.native.conf.json --config "$updater"
+            --config src-tauri/tauri.native.conf.json --config src-tauri/tauri.llm.conf.json --config "$updater"
 
       - name: Check the macOS bundle loads its libraries
         if: runner.os == 'macOS'
@@ -155,6 +160,18 @@ jobs:
             test -f "$app/Contents/Frameworks/$lib" || { echo "missing $lib"; exit 1; }
           done
           codesign --verify --deep --strict --verbose=2 "$app"
+          # Loads the AI engine with all its libraries.
+          "$app/Contents/Resources/llm/llama-server" --list-devices
+
+      - name: Check the Windows setup installs a working AI engine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item "target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe"
+          Start-Process -Wait -FilePath $setup.FullName -ArgumentList "/S"
+          Get-ChildItem "$env:LOCALAPPDATA/OpenMind/llm" | Format-Table Name, Length
+          & "$env:LOCALAPPDATA/OpenMind/llm/llama-server.exe" --list-devices
+          exit $LASTEXITCODE
 
       # Same names in every release, so "releases/latest/download/<name>" always works.
       - name: Collect installers
